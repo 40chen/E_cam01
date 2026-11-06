@@ -435,3 +435,44 @@ done:
     xSemaphoreGive(s_lock);
     return ret;
 }
+
+/* 与上面同一条取帧 + 编码路径，只是不落盘（HTTP 预览用，见 app_web.c） */
+esp_err_t app_camera_snapshot_jpeg(uint8_t **out_jpg, size_t *out_len)
+{
+    if (out_jpg == NULL || out_len == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *out_jpg = NULL;
+    *out_len = 0;
+
+    if (!s_running) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_lock == NULL || xSemaphoreTake(s_lock, pdMS_TO_TICKS(2000)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    esp_err_t ret = ESP_FAIL;
+    camera_fb_t *fb = esp_camera_fb_get();
+    if (fb == NULL) {
+        ESP_LOGW(TAG, "snapshot: no frame");
+        goto snap_done;
+    }
+
+    uint8_t *jpg = NULL;
+    size_t jpg_len = 0;
+    if (!frame2jpg(fb, JPEG_QUALITY, &jpg, &jpg_len) || jpg == NULL) {
+        ESP_LOGW(TAG, "snapshot: jpeg encode failed");
+        esp_camera_fb_return(fb);
+        goto snap_done;
+    }
+    esp_camera_fb_return(fb);
+
+    *out_jpg = jpg;
+    *out_len = jpg_len;
+    ret = ESP_OK;
+
+snap_done:
+    xSemaphoreGive(s_lock);
+    return ret;
+}

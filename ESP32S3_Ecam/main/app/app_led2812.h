@@ -75,6 +75,10 @@ esp_err_t app_led2812_set_hsv(uint8_t h, uint8_t s);
 esp_err_t app_led2812_set_brightness(uint8_t percent);
 uint8_t   app_led2812_brightness(void);
 
+/* 回读手动模式当前的色相 / 饱和度。给 HTTP 桥（app_web）做状态回显用，
+ * 和 set_* 一样是"读内存里的目标值"，不是从 RMT 数据里反推的。 */
+void app_led2812_get_hsv(uint8_t *h, uint8_t *s);
+
 /*
  * 取一份频谱柱高快照（每个元素 0~APP_LED_ROWS）。界面画柱状条用。
  * 读的是最近一帧的快照，最坏旧一帧——和 app_audio_position_ms() 一个路子，

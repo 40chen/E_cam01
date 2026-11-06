@@ -704,6 +704,12 @@ esp_err_t app_led2812_set_hsv(uint8_t h, uint8_t s)
     return ESP_OK;
 }
 
+void app_led2812_get_hsv(uint8_t *h, uint8_t *s)
+{
+    if (h != NULL) *h = s_hue;
+    if (s != NULL) *s = s_sat;
+}
+
 esp_err_t app_led2812_set_brightness(uint8_t percent)
 {
     s_bright = (percent > 100) ? 100 : percent;

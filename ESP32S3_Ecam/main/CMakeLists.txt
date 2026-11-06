@@ -15,6 +15,7 @@ idf_component_register(
         "app/app_led2812.c"
         "app/app_tank.c"
         "app/app_imu.c"
+        "app/app_web.c"
         "ui/ui.c"
         "ui/splash_logo.c"
         "ui/font_cjk_20.c"
@@ -47,6 +48,8 @@ idf_component_register(
         esp_wifi
         esp_netif
         esp_event
+        ## HTTP 桥（app/app_web.c）用到的内置组件
+        esp_http_server
         esp-tls
         mbedtls
         espressif__esp_jpeg

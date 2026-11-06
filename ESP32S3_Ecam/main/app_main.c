@@ -26,6 +26,7 @@
 #include "app_module.h"
 #include "app_settings.h"
 #include "app_storage.h"
+#include "app_web.h"
 #include "app_wifi.h"
 #include "lckfb_bsp.h"
 #include "ui.h"
@@ -140,6 +141,13 @@ void app_main(void)
     } else if (app_settings_has_wifi()) {
         /* 有存过的凭据就自动连，连不上设置页里能看原因 */
         app_wifi_connect(app_settings_wifi_ssid(), app_settings_wifi_pass());
+    }
+
+    /* ---- HTTP 桥：给微信小程序 / 浏览器用（见 app_web.h） ----
+     * 放在 WiFi 之后：服务本身不依赖联网状态，但日志里能打出可访问的 IP。
+     * 失败只记日志——它是个附加通道，绝不该影响屏幕上的一切。 */
+    if (app_web_start() != ESP_OK) {
+        ESP_LOGW(TAG, "HTTP bridge unavailable (screen functions unaffected)");
     }
 
     ESP_LOGI(TAG, "=== boot summary: nvs=%s  sd=%s  ui=ok  wifi=%s ===",
