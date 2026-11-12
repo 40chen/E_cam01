@@ -19,19 +19,26 @@
 镜像的暂存目录（`spiffs_create_partition_image(... "data" ...)` 那个约定），
 这个目录装的是编进固件的素材，名字撞上会误读。
 
-**上表只列这个仓库里的东西。** 这个仓库是一个更大的工作目录 `E_cam/` 里的一员，
-同级的还有三个（2026-09-23 分的家，四个各自独立，不是一个仓库）：
+**上表只列本目录里的东西。** 2026-09-23 时它曾是工作目录 `E_cam/` 里四个各自独立
+的仓库之一；**2026-10-10 起主机固件、履带车固件与上位机已合并进同一个仓库
+`E_cam01/`**。下面这张表是当时的分家记录，路径与仓库归属以合并后的结构为准：
 
-| 同级目录 | 放什么 | 仓库 |
+| 原同级目录 | 放什么 | 合并后的位置 |
 | --- | --- | --- |
-| `ESP32S3_Ecam/` | 主机固件（屏幕、摇杆、传感器） | **本仓库** |
-| `ESP32C2_tank/` | 履带车模块的 ESP32-C2 固件（PlatformIO + ESP-IDF），见"外接模块"一节 | [40chen/ESP32C2_tank](https://github.com/40chen/ESP32C2_tank) |
-| `host control/` | 上位机（`Ecam_display/`，副屏那套）。`tools/check_pcmon_payload.py` 要靠相对路径或 `ECAM_DISPLAY_DIR` 找它 | 不在任何仓库里 |
-| `for_example/` | 参考项目，只读不改：`tank/`（履带车双 MCU 全实现）、`LCSZP_handheld/`（同板厂手持机）、`esp32s3supermini_-audio-spectrum-light-master/`（WS2812 频谱灯）等 | 不在任何仓库里 |
+| `ESP32S3_Ecam/` | 主机固件（屏幕、摇杆、传感器） | `E_cam01/ESP32S3_Ecam/`（本文所在目录） |
+| `ESP32C2_tank/` | 履带车模块的 ESP32-C2 固件（PlatformIO + ESP-IDF），见"外接模块"一节 | `E_cam01/ESP32C2_tank/`（同一个仓库，不再是独立仓库） |
+| `host control/` | 上位机（`Ecam_display/`，副屏那套）。`tools/check_pcmon_payload.py` 要靠相对路径或 `ECAM_DISPLAY_DIR` 找它 | `E_cam01/Ecam_display/`（同一个仓库） |
+| `for_example/` | 参考项目，只读不改：`tank/`（履带车双 MCU 全实现）、`LCSZP_handheld/`（同板厂手持机）、`esp32s3supermini_-audio-spectrum-light-master/`（WS2812 频谱灯）等 | 未入仓，仍在 `E_cam01/` 之外 |
 
-**模块的两半分在两个仓库里**：主机（本仓库）出摇杆和屏幕，车（`ESP32C2_tank`）
-出电机和网页。两边的**串口协议是唯一的接缝**，改一边必须同时改另一边——
+**模块的两半现在在同一个仓库里**：主机（本目录）出摇杆和屏幕，车（`ESP32C2_tank/`）
+出电机和网页。两边的**串口协议仍是唯一的接缝**，改一边必须同时改另一边——
 具体格式见"外接模块 → 履带车"一节，那边也有一份对应的说明。
+
+> 版本与新增能力（2026-11-12 补记）：仓库级版本记录见 `../README.md`，本目录固件的
+> 版本号在 `main/firmware_version.h`（当前 v1.1.0）。v1.1.0 新增了
+> `main/app/app_web.c` 的 HTTP 控制桥（80 端口、13 条 `/api/*` 路由）与
+> `main/ui/` 的深空霓虹主题；**接口契约以 `app_web.c` 文件头注释和小程序
+> `R_rcbot_app/utils/ecam.js` 为准**，本文其余章节描述的是触摸屏本地功能。
 
 ## 构建与烧录
 
@@ -670,9 +677,10 @@ T0H/T0L/T1H/T1L = 4/9/8/5 tick（0.4/0.9/0.8/0.5µs），全在 ±150ns 容差�
 ### 履带车（UART 配网 + UDP 无线驱动）
 
 **这一节讲的是主机这一半**（摇杆、链接状态、二维码）。车那一半——ESP32-C2 上的
-差速电机、UART 行解析、网页遥控——在**另一个仓库**
-[40chen/ESP32C2_tank](https://github.com/40chen/ESP32C2_tank)（本地就是
-`../ESP32C2_tank/`），用 `pio run -t upload` 单独烧，不进这个仓库的构建。
+差速电机、UART 行解析、网页遥控——在**同一个 `E_cam01` 仓库的另一个子工程**
+`../ESP32C2_tank/`（2026-10-10 合仓前曾独立为
+[40chen/ESP32C2_tank](https://github.com/40chen/ESP32C2_tank)），用
+`pio run -t upload` 单独烧，不进这个目录的构建。
 下面这张协议表是两边的接缝，**改一边必须同时改另一边**。
 
 **两根线只用来配网，之后车就跑开了。** 这是这一节最重要的一句话：

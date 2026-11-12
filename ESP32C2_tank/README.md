@@ -213,7 +213,7 @@ board_build.flash_size  = 2MB   ; 让 IDF 那边的默认值也跟着对齐
 | --- | --- |
 | `/` | 摇杆页面（几 KB 的内嵌单页） |
 | `/drive?x=..&y=..` | 驱动，返回 `ok` |
-| `/status` | 探针，返回 `{"ip":"...","connected":true}` |
+| `/status` | 探针，返回 `{"ip":"...","connected":true,"firmware":"v1.1.0"}`；`firmware` 是仓库发版版本号，见 `src/firmware_version.h` |
 
 **用 HTTP 轮询而不是 WebSocket。** 摇杆每 100ms 发一个 `GET /drive?x=..&y=..`，
 板子这边就是一个无状态的 handler，不用管连接生命周期、不用处理异步发送失败。

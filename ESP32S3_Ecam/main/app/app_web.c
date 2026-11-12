@@ -3,7 +3,7 @@
  * ============================================================================
  * 接口契约（小程序 utils/ecam.js 与这里靠字段名耦合，改一边必须改另一边）：
  *
- *   GET  /api/status      → 整机状态
+ *   GET  /api/status      → 整机状态（firmware = 发版版本号，build = 编译时间戳）
  *   GET  /api/frame.jpg   → 单帧 JPEG（取景轮询）
  *   POST /api/capture     → 拍一张存 TF 卡，回 {ok,path}
  *   GET  /api/photos      → {ok,total,photos:[{name,size}]}，按文件名倒序
@@ -16,6 +16,8 @@
  *   GET  /api/module      → {ok,selected,implemented:[...]}
  *   POST /api/module      → id=0|1|2|3
  *   POST /api/camera      → effect=0|1|2 | action=start|stop
+ *   POST /api/tank        → x/y=-100..100 履带车矢量（模块未启用回 409，
+ *                           900ms 无新矢量自动归零）
  *
  * 几条刻意的取舍：
  *
@@ -38,6 +40,7 @@
  */
 
 #include "app_web.h"
+#include "firmware_version.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -180,7 +183,10 @@ static esp_err_t h_status(httpd_req_t *req)
 
     cJSON_AddBoolToObject(root, "ok", true);
     cJSON_AddStringToObject(root, "ip", ip);
-    cJSON_AddStringToObject(root, "firmware", __DATE__ " " __TIME__);
+    /* firmware = 发版版本号（见 main/firmware_version.h）；build 保留原来的
+     * 编译时间戳语义。老客户端只把 firmware 当字符串显示，替换不影响兼容。 */
+    cJSON_AddStringToObject(root, "firmware", FW_VERSION);
+    cJSON_AddStringToObject(root, "build", FW_BUILD_STAMP);
 
     cJSON *wifi = cJSON_AddObjectToObject(root, "wifi");
     cJSON_AddBoolToObject(wifi, "connected", app_wifi_is_connected());

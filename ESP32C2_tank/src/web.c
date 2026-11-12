@@ -23,6 +23,7 @@
 
 #include "motion.h"
 #include "wifi_prov.h"
+#include "firmware_version.h"
 
 static const char *TAG = "web";
 
@@ -119,12 +120,16 @@ static esp_err_t drive_get(httpd_req_t *req)
     return httpd_resp_send(req, "ok", HTTPD_RESP_USE_STRLEN);
 }
 
-/* 给手机一个"这车活着吗"的探针，顺便报个 IP */
+/* 给手机一个"这车活着吗"的探针，顺便报个 IP 和固件版本。
+ * firmware 是仓库发版版本号（见 src/firmware_version.h），与 S3 主机一致；
+ * 只加字段不改原有键，Ecam 侧和旧网页都不受影响。 */
 static esp_err_t status_get(httpd_req_t *req)
 {
-    char buf[64];
-    snprintf(buf, sizeof(buf), "{\"ip\":\"%s\",\"connected\":%s}",
-             wifi_prov_ip(), wifi_prov_connected() ? "true" : "false");
+    char buf[96];
+    snprintf(buf, sizeof(buf),
+             "{\"ip\":\"%s\",\"connected\":%s,\"firmware\":\"%s\"}",
+             wifi_prov_ip(), wifi_prov_connected() ? "true" : "false",
+             FW_VERSION);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
 }
