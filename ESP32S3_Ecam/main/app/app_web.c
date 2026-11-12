@@ -59,6 +59,7 @@
 #include "app_module.h"
 #include "app_settings.h"
 #include "app_storage.h"
+#include "app_tank.h"
 #include "app_wifi.h"
 
 static const char *TAG = "web";
@@ -589,6 +590,63 @@ static esp_err_t h_module_set(httpd_req_t *req)
 }
 
 /*---------------------------------------------------------------------------
+ * 履带车（模块 id=2）：小程序「取景页模块快控卡」的摇杆
+ *
+ * 屏幕上摇杆松手归零在 UI 层做；网络侧小程序断线时不会"松手"，所以这里放
+ * 一只 900ms 看门狗：每收到一次 vector 就续命，超时没续就自己归零——
+ * 失控的车比无聊的车危险。vector 本身是两个 float 直写，与屏幕 UI 并发
+ * 最多出现一次半新半旧的瞬态读，50ms 任务侧无感，不加锁。
+ *-------------------------------------------------------------------------*/
+#define TANK_NET_TIMEOUT_US  (900 * 1000)
+
+static esp_timer_handle_t s_tank_watchdog = NULL;
+
+static void tank_watchdog_cb(void *arg)
+{
+    (void)arg;
+    app_tank_set_vector(0.0f, 0.0f);
+    ESP_LOGI(TAG, "tank net watchdog: no vector for %dms, zeroed",
+             (int)(TANK_NET_TIMEOUT_US / 1000));
+}
+
+static esp_err_t h_tank_set(httpd_req_t *req)
+{
+    if (!app_tank_is_active()) {
+        return send_err(req, 409, "tank module not active");
+    }
+
+    char q[48];
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) != ESP_OK) {
+        return send_err(req, 400, "no parameters");
+    }
+
+    /* x / y 取整数百分比 -100..100，避免 query 上解析浮点；
+     * y 与屏幕摇杆同语义：正 = 前进 */
+    int x = q_int(req, "x", 0);
+    int y = q_int(req, "y", 0);
+    if (x < -100) x = -100;
+    if (x > 100)  x = 100;
+    if (y < -100) y = -100;
+    if (y > 100)  y = 100;
+
+    app_tank_set_vector(x / 100.0f, y / 100.0f);
+
+    if (s_tank_watchdog == NULL) {
+        const esp_timer_create_args_t args = {
+            .callback = tank_watchdog_cb,
+            .name = "tank_net_wdt",
+        };
+        (void)esp_timer_create(&args, &s_tank_watchdog);
+    }
+    if (s_tank_watchdog != NULL) {
+        (void)esp_timer_stop(s_tank_watchdog);
+        (void)esp_timer_start_once(s_tank_watchdog, TANK_NET_TIMEOUT_US);
+    }
+
+    return send_ok(req);
+}
+
+/*---------------------------------------------------------------------------
  * 相机闲置看门狗
  *-------------------------------------------------------------------------*/
 
@@ -628,6 +686,7 @@ static const httpd_uri_t ROUTES[] = {
     { .uri = "/api/led",     .method = HTTP_POST, .handler = h_led_set },
     { .uri = "/api/module",  .method = HTTP_GET,  .handler = h_module_get },
     { .uri = "/api/module",  .method = HTTP_POST, .handler = h_module_set },
+    { .uri = "/api/tank",    .method = HTTP_POST, .handler = h_tank_set },
 };
 
 esp_err_t app_web_start(void)
