@@ -108,7 +108,7 @@ void ui_usbmsc_open(void)
     lv_obj_t *bl = lv_label_create(btn);
     lv_label_set_text(bl, "Exit");
     lv_obj_set_style_text_font(bl, UI_FONT_BODY, 0);
-    lv_obj_set_style_text_color(bl, lv_color_white(), 0);
+    lv_obj_set_style_text_color(bl, UI_COLOR_ON_ACCENT, 0);
     lv_obj_center(bl);
 
     ESP_LOGI(TAG, "U 盘模式界面已打开");

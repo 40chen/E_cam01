@@ -87,7 +87,7 @@ static void effect_buttons_refresh(void)
         lv_obj_set_style_bg_color(button, selected ? UI_COLOR_ACCENT : UI_COLOR_CARD, 0);
         lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
         lv_obj_set_style_text_color(lv_obj_get_child(button, 0),
-                                    selected ? lv_color_white() : UI_COLOR_TEXT, 0);
+                                    selected ? UI_COLOR_ON_ACCENT : UI_COLOR_TEXT, 0);
     }
 
     lv_obj_add_flag(s_panel_manual, LV_OBJ_FLAG_HIDDEN);

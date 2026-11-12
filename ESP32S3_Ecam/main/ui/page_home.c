@@ -67,10 +67,14 @@ static lv_obj_t *create_cell(lv_obj_t *parent, const menu_item_t *item)
     lv_obj_set_style_bg_color(cell, UI_COLOR_CARD, 0);
     lv_obj_set_style_bg_opa(cell, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(cell, UI_RADIUS_CARD, 0);
+    /* 与 ui_card_create 一致：1px 冷色细边 + 很淡的青色微光，
+     * 不画 iOS 那种向下偏移的灰影 */
+    lv_obj_set_style_border_width(cell, 1, 0);
+    lv_obj_set_style_border_color(cell, UI_COLOR_SEP, 0);
     lv_obj_set_style_shadow_width(cell, 8, 0);
-    lv_obj_set_style_shadow_opa(cell, LV_OPA_10, 0);
-    lv_obj_set_style_shadow_ofs_y(cell, 2, 0);
-    lv_obj_set_style_shadow_color(cell, lv_color_black(), 0);
+    lv_obj_set_style_shadow_opa(cell, LV_OPA_20, 0);
+    lv_obj_set_style_shadow_ofs_y(cell, 0, 0);
+    lv_obj_set_style_shadow_color(cell, UI_COLOR_ACCENT, 0);
     /*
      * padding 清零。主题给按钮的 pad_hor 是 PAD_DEF(16)、pad_ver 是 10，
      * 在 94 宽的格子上意味着标签只剩 62px 可用——"Settings" 就顶到边了。

@@ -18,14 +18,17 @@ lv_obj_t *ui_card_create(lv_obj_t *parent)
     lv_obj_set_style_bg_color(card, UI_COLOR_CARD, 0);
     lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(card, UI_RADIUS_CARD, 0);
-    lv_obj_set_style_border_width(card, 0, 0);
     lv_obj_set_style_pad_all(card, UI_PAD, 0);
     lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-    /* 轻微投影，模拟 iOS 卡片的层次感 */
+    /* 深底上靠 1px 冷色细边分出层次；投影只留一圈很淡的青色微光，
+     * 不再是 iOS 那种向下偏移的灰色实影（深底上看不见，还会糊成一片） */
+    lv_obj_set_style_border_width(card, 1, 0);
+    lv_obj_set_style_border_color(card, UI_COLOR_SEP, 0);
+    lv_obj_set_style_border_opa(card, LV_OPA_COVER, 0);
     lv_obj_set_style_shadow_width(card, 8, 0);
-    lv_obj_set_style_shadow_opa(card, LV_OPA_10, 0);
-    lv_obj_set_style_shadow_ofs_y(card, 2, 0);
-    lv_obj_set_style_shadow_color(card, lv_color_black(), 0);
+    lv_obj_set_style_shadow_opa(card, LV_OPA_20, 0);
+    lv_obj_set_style_shadow_ofs_y(card, 0, 0);
+    lv_obj_set_style_shadow_color(card, UI_COLOR_ACCENT, 0);
     return card;
 }
 
@@ -130,7 +133,9 @@ lv_obj_t *ui_list_row_create(lv_obj_t *parent, const char *label,
     lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_style_bg_color(row, UI_COLOR_CARD, 0);
     lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(row, 0, 0);
+    /* 列表行也是卡片：深底上用细边勾出边界，否则一行行会连成一片 */
+    lv_obj_set_style_border_width(row, 1, 0);
+    lv_obj_set_style_border_color(row, UI_COLOR_SEP, 0);
     lv_obj_set_style_radius(row, UI_RADIUS_BTN, 0);
     lv_obj_set_style_pad_all(row, 8, 0);
     lv_obj_set_style_pad_left(row, 12, 0);
@@ -247,8 +252,12 @@ void ui_toast_show(const char *text, lv_color_t color)
     if (s_toast == NULL) {
         s_toast = lv_label_create(lv_layer_top());
         lv_obj_set_style_text_font(s_toast, UI_FONT_SMALL, 0);
-        lv_obj_set_style_bg_color(s_toast, lv_color_black(), 0);
-        lv_obj_set_style_bg_opa(s_toast, LV_OPA_70, 0);
+        /* 深空墨底 + 冷色细边，和页面卡片一套语言；仍是局部提示条，
+         * 不是整屏遮罩 */
+        lv_obj_set_style_bg_color(s_toast, UI_COLOR_BAR, 0);
+        lv_obj_set_style_bg_opa(s_toast, LV_OPA_90, 0);
+        lv_obj_set_style_border_width(s_toast, 1, 0);
+        lv_obj_set_style_border_color(s_toast, UI_COLOR_SEP, 0);
         lv_obj_set_style_radius(s_toast, 6, 0);
         lv_obj_set_style_pad_all(s_toast, 5, 0);
         lv_obj_clear_flag(s_toast, LV_OBJ_FLAG_SCROLLABLE);

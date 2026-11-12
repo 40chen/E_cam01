@@ -632,7 +632,7 @@ static void viewer_open(int idx)
     lv_obj_t *mail_lbl = lv_label_create(s_mail_btn);
     lv_label_set_text(mail_lbl, LV_SYMBOL_ENVELOPE);
     lv_obj_set_style_text_font(mail_lbl, UI_FONT_BODY, 0);
-    lv_obj_set_style_text_color(mail_lbl, lv_color_white(), 0);
+    lv_obj_set_style_text_color(mail_lbl, UI_COLOR_ON_ACCENT, 0);
     lv_obj_center(mail_lbl);
 
     /* 左右切换箭头。压在图片两侧中间，不挤顶部那一条 */
@@ -1061,7 +1061,7 @@ lv_obj_t *page_photos_create(lv_obj_t *parent)
         lv_obj_t *ml = lv_label_create(s_mail_all_btn);
         lv_label_set_text(ml, LV_SYMBOL_ENVELOPE);
         lv_obj_set_style_text_font(ml, UI_FONT_BODY, 0);
-        lv_obj_set_style_text_color(ml, lv_color_white(), 0);
+        lv_obj_set_style_text_color(ml, UI_COLOR_ON_ACCENT, 0);
         lv_obj_center(ml);
 
         s_del_btn = lv_btn_create(bar);
@@ -1074,7 +1074,7 @@ lv_obj_t *page_photos_create(lv_obj_t *parent)
         lv_obj_t *dl = lv_label_create(s_del_btn);
         lv_label_set_text(dl, LV_SYMBOL_TRASH);
         lv_obj_set_style_text_font(dl, UI_FONT_BODY, 0);
-        lv_obj_set_style_text_color(dl, lv_color_white(), 0);
+        lv_obj_set_style_text_color(dl, UI_COLOR_ON_DANGER, 0);
         lv_obj_center(dl);
 
         /* 全选按钮在最左边，默认藏起来（只有选择模式才显示，见 update_buttons） */
@@ -1089,7 +1089,7 @@ lv_obj_t *page_photos_create(lv_obj_t *parent)
         lv_obj_t *al = lv_label_create(s_all_btn);
         lv_label_set_text(al, "All");
         lv_obj_set_style_text_font(al, UI_FONT_SMALL, 0);
-        lv_obj_set_style_text_color(al, lv_color_white(), 0);
+        lv_obj_set_style_text_color(al, UI_COLOR_ON_ACCENT, 0);
         lv_obj_center(al);
     }
 

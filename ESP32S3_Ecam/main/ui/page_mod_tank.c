@@ -520,7 +520,7 @@ lv_obj_t *page_mod_tank_create(lv_obj_t *parent)
 
     /* 停车做成整行红块，不是小圆按钮：这是出事时唯一要按到的东西，
      * 得一眼看见、一巴掌拍得到 */
-    page_button(card, "STOP", UI_COLOR_DANGER, lv_color_white(), UI_FONT_BODY,
+    page_button(card, "STOP", UI_COLOR_DANGER, UI_COLOR_ON_DANGER, UI_FONT_BODY,
                 STOP_H, stop_cb);
 
     /*

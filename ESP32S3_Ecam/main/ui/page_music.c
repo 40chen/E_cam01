@@ -321,7 +321,7 @@ static void set_selected(int idx, bool on)
             lv_obj_set_style_bg_color(row, on ? UI_COLOR_ACCENT : UI_COLOR_CARD, 0);
             lv_obj_t *lbl = lv_obj_get_child(row, 0);
             if (lbl != NULL) {
-                lv_obj_set_style_text_color(lbl, on ? lv_color_white() : UI_COLOR_TEXT, 0);
+                lv_obj_set_style_text_color(lbl, on ? UI_COLOR_ON_ACCENT : UI_COLOR_TEXT, 0);
             }
         }
     }
@@ -634,7 +634,7 @@ static void highlight_row(int index)
         lv_obj_set_style_bg_color(row, cur ? UI_COLOR_ACCENT : UI_COLOR_CARD, 0);
         lv_obj_t *lbl = lv_obj_get_child(row, 0);
         if (lbl != NULL) {
-            lv_obj_set_style_text_color(lbl, cur ? lv_color_white() : UI_COLOR_TEXT, 0);
+            lv_obj_set_style_text_color(lbl, cur ? UI_COLOR_ON_ACCENT : UI_COLOR_TEXT, 0);
         }
     }
 }
@@ -739,10 +739,12 @@ static lv_obj_t *deco_create(lv_obj_t *parent)
  *  - 高光弧沿用主题里的 DANGER 红——调色板里只有这一个亮红，另起一个色值
  *    不如跟着走；它在近黑盘面上对比足够。
  */
-#define VINYL_DISC     lv_color_hex(0x140A0B)   /* 盘面：近黑带红调 */
-#define VINYL_RIM      lv_color_hex(0x8E1418)   /* 外圈深红描边 */
-#define VINYL_GROOVE   lv_color_hex(0x3A1518)   /* 同心纹路 */
-#define VINYL_LABEL    lv_color_hex(0xC01A1F)   /* 中心纸标 */
+/* 色值统一挂在 ui_theme.h 的语义色里（唱片是拟物插画，配色不随主题切换）。
+ * 这里保留短别名，绘图代码不用改一堆调用点。 */
+#define VINYL_DISC     UI_COLOR_VINYL_DISC      /* 盘面：近黑带红调 */
+#define VINYL_RIM      UI_COLOR_VINYL_RIM       /* 外圈深红描边 */
+#define VINYL_GROOVE   UI_COLOR_VINYL_GROOVE    /* 同心纹路 */
+#define VINYL_LABEL    UI_COLOR_VINYL_LABEL     /* 中心纸标 */
 #define VINYL_HILIGHT  UI_COLOR_DANGER          /* 高光弧（转起来的那道） */
 
 /* 全用图元画，不需要素材。旋转只改 lv_arc 自带的 rotation（转一段高光弧的
@@ -1019,7 +1021,7 @@ static void build_controls(lv_obj_t *parent)
     lv_obj_t *pl = lv_label_create(s_btn_big_play);
     lv_label_set_text(pl, LV_SYMBOL_PAUSE);
     lv_obj_set_style_text_font(pl, UI_FONT_TITLE, 0);
-    lv_obj_set_style_text_color(pl, lv_color_white(), 0);
+    lv_obj_set_style_text_color(pl, UI_COLOR_ON_ACCENT, 0);
     lv_obj_center(pl);
     lv_obj_set_user_data(s_btn_big_play, pl);
     lv_obj_add_event_cb(s_btn_big_play, big_play_cb, LV_EVENT_CLICKED, NULL);
@@ -1245,7 +1247,7 @@ lv_obj_t *page_music_create(lv_obj_t *parent)
         lv_obj_t *dbl = lv_label_create(s_del_btn);
         lv_label_set_text(dbl, LV_SYMBOL_TRASH);
         lv_obj_set_style_text_font(dbl, UI_FONT_BODY, 0);
-        lv_obj_set_style_text_color(dbl, lv_color_white(), 0);
+        lv_obj_set_style_text_color(dbl, UI_COLOR_ON_DANGER, 0);
         lv_obj_center(dbl);
 
         /* Email 在 Delete 左边，和相册页一致 */
@@ -1259,7 +1261,7 @@ lv_obj_t *page_music_create(lv_obj_t *parent)
         lv_obj_t *ml = lv_label_create(s_mail_btn);
         lv_label_set_text(ml, LV_SYMBOL_ENVELOPE);
         lv_obj_set_style_text_font(ml, UI_FONT_BODY, 0);
-        lv_obj_set_style_text_color(ml, lv_color_white(), 0);
+        lv_obj_set_style_text_color(ml, UI_COLOR_ON_ACCENT, 0);
         lv_obj_center(ml);
 
         s_all_btn = lv_btn_create(bar);
@@ -1273,7 +1275,7 @@ lv_obj_t *page_music_create(lv_obj_t *parent)
         lv_obj_t *al = lv_label_create(s_all_btn);
         lv_label_set_text(al, "All");
         lv_obj_set_style_text_font(al, UI_FONT_SMALL, 0);
-        lv_obj_set_style_text_color(al, lv_color_white(), 0);
+        lv_obj_set_style_text_color(al, UI_COLOR_ON_ACCENT, 0);
         lv_obj_center(al);
     }
 

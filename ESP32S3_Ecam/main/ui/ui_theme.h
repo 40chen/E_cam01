@@ -1,9 +1,10 @@
 /*
  * ui_theme.h — 界面样式常量与公共控件
  *
- * 参考苹果设计语言：大圆角、卡片、充足留白、克制的配色。
- * 屏幕只有 320x240，320x240 的实时高斯模糊不现实，所以"半透明"一律用
- * 半透明纯色实现。
+ * 视觉主题「深空霓虹」：深空墨底 + 青色霓虹强调 + 1px 冷色细边微光，
+ * 与上位机小程序（#0A0F1C / #22D3EE）同一套色系。保留大圆角、卡片、
+ * 充足留白的排版骨架；iOS 的卡片投影换成细边 + 微光。
+ * 屏幕只有 320x240，实时高斯模糊不现实，所以"半透明"一律用半透明纯色实现。
  *
  * 界面文案目前一律使用英文/图标（LVGL 内置字体不含中文字库）。
  * 日后要上中文，需要先生成只含界面用字的子集字体。
@@ -17,16 +18,37 @@ extern "C" {
 #endif
 
 /*---------------------------------------------------------------------------
- * 配色
+ * 配色（深空霓虹）
+ *
+ * 这 8 个是主色板，全 UI 的颜色都从它们派生。改主题只改这里，
+ * 页面文件里不要写死颜色值。
  *-------------------------------------------------------------------------*/
-#define UI_COLOR_BG          lv_color_hex(0xF2F2F7)   /* iOS 分组背景灰 */
-#define UI_COLOR_CARD        lv_color_hex(0xFFFFFF)
-#define UI_COLOR_ACCENT      lv_color_hex(0x007AFF)   /* iOS 蓝 */
-#define UI_COLOR_TEXT        lv_color_hex(0x1C1C1E)
-#define UI_COLOR_TEXT_SUB    lv_color_hex(0x8E8E93)
-#define UI_COLOR_SEP         lv_color_hex(0xC6C6C8)
-#define UI_COLOR_DANGER      lv_color_hex(0xFF3B30)
-#define UI_COLOR_BAR         lv_color_hex(0xF9F9F9)
+#define UI_COLOR_BG          lv_color_hex(0x0A0F1C)   /* 深空墨底 */
+#define UI_COLOR_CARD        lv_color_hex(0x121A2C)   /* 卡片 */
+#define UI_COLOR_ACCENT      lv_color_hex(0x22D3EE)   /* 霓虹青 */
+#define UI_COLOR_TEXT        lv_color_hex(0xEAF2FF)   /* 主文字 */
+#define UI_COLOR_TEXT_SUB    lv_color_hex(0x7888A8)   /* 次文字 */
+#define UI_COLOR_SEP         lv_color_hex(0x243149)   /* 分隔线 / 卡片细边 */
+#define UI_COLOR_DANGER      lv_color_hex(0xFF5470)
+#define UI_COLOR_BAR         lv_color_hex(0x0E1626)   /* 标题栏 */
+
+/*---------------------------------------------------------------------------
+ * 语义辅助色
+ *-------------------------------------------------------------------------*/
+#define UI_COLOR_OK          lv_color_hex(0x34D399)   /* 正常 / 在线 */
+#define UI_COLOR_WARN        lv_color_hex(0xFF9500)   /* 警告 / 负载偏高 */
+/* 强调色是亮青，压在它上面的文字必须用深墨色，白字对比度不够。
+ * DANGER 也是亮色实心，共用同一个深墨字。 */
+#define UI_COLOR_ON_ACCENT   lv_color_hex(0x06121C)
+#define UI_COLOR_ON_DANGER   UI_COLOR_ON_ACCENT
+/* 取景页悬浮按钮的局部底板：画面全透明后靠它保证按钮可读 */
+#define UI_COLOR_OVERLAY     lv_color_hex(0x06121C)
+
+/* 音乐页黑胶唱片：拟物插画，色值固定，不随主题切换；集中挂名便于管理 */
+#define UI_COLOR_VINYL_DISC   lv_color_hex(0x140A0B)   /* 盘面：近黑带红调 */
+#define UI_COLOR_VINYL_RIM    lv_color_hex(0x8E1418)   /* 外圈深红描边 */
+#define UI_COLOR_VINYL_GROOVE lv_color_hex(0x3A1518)   /* 同心纹路 */
+#define UI_COLOR_VINYL_LABEL  lv_color_hex(0xC01A1F)   /* 中心纸标 */
 
 /*---------------------------------------------------------------------------
  * 尺寸
@@ -86,7 +108,7 @@ lv_obj_t *ui_page_shell_create_ex(lv_obj_t *parent, const char *title,
 /* 取外壳里的内容区（ui_page_shell_create 的返回值） */
 lv_obj_t *ui_page_shell_content(lv_obj_t *shell);
 
-/* 一张 iOS 风格的白色圆角卡片 */
+/* 一张深空霓虹风格的圆角卡片（深底 + 1px 冷色细边 + 青色微光） */
 lv_obj_t *ui_card_create(lv_obj_t *parent);
 
 /* 设置列表里的一行：左侧标题，右侧可选的值文本与箭头。
@@ -121,7 +143,7 @@ void ui_list_row_set_value(lv_obj_t *row, const char *value);
 lv_obj_t *ui_round_button_create(lv_obj_t *parent, int diameter, lv_color_t color);
 
 /*
- * 屏幕上方的黑色半透明提示条，1.8 秒后自动消失。
+ * 屏幕上方的深空墨底提示条（带冷色细边），1.8 秒后自动消失。
  * 建在 lv_layer_top() 上而不是页面里：设置页的内容区是滚动的，塞进去
  * 会跟着滚、还会被裁掉。必须在 LVGL 上下文里调用（事件回调或
  * lv_async_call 里），不能从 worker 任务直接调。

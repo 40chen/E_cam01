@@ -108,7 +108,7 @@ static lv_color_t load_color(float pct)
         return UI_COLOR_DANGER;
     }
     if (pct >= 60.0f) {
-        return lv_color_hex(0xFF9500);
+        return UI_COLOR_WARN;
     }
     return UI_COLOR_TEXT;
 }
@@ -213,12 +213,12 @@ static void refresh(void)
     if (st.age_ms > APP_PCMON_STALE_MS) {
         lv_label_set_text_fmt(s_status, "Lost contact (%us)",
                               (unsigned)(st.age_ms / 1000));
-        lv_obj_set_style_text_color(s_status, lv_color_hex(0xFF9500), 0);
+        lv_obj_set_style_text_color(s_status, UI_COLOR_WARN, 0);
     } else {
         /* 上位机没发 host 时 st.host 是空的，直接拼会显示成"  live" */
         lv_label_set_text_fmt(s_status, "%s  %s",
                               st.host[0] ? st.host : "PC", "live");
-        lv_obj_set_style_text_color(s_status, lv_color_hex(0x34C759), 0);
+        lv_obj_set_style_text_color(s_status, UI_COLOR_OK, 0);
     }
 
     row_set(s_row_cpu, load_color(st.cpu), "%.1f%%", (double)st.cpu);

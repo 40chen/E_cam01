@@ -4,8 +4,10 @@
  * 摄像头画面铺满 320x240，零拷贝挂到 lv_img 上：每帧只把 lv_img_dsc_t 的
  * data 指针指向摄像头缓冲区，不做 memcpy。
  *
- * 覆盖层：顶部半透明条（返回 + 标题），底部半透明条（圆形快门）。
- * 底部/顶部的"半透明"在 320x240 上直接用半透明纯色，不做实时模糊。
+ * 覆盖层：顶部 / 底部两条容器**完全透明**，摄像头画面一直铺到屏幕边缘；
+ * 返回键、两个滤镜按钮各自带一块深色圆角底板，快门本身是白色实心圆。
+ * 也就是说「没有按钮的地方一律不画背景」，只在控件自身那一小块压深底，
+ * 保证明亮画面上也点得中、看得清。320x240 上不做实时模糊。
  */
 #include <stdlib.h>
 #include <string.h>
@@ -274,10 +276,16 @@ static void refresh_filter_buttons(void)
             continue;
         }
         const bool on = (cur == s_filter_effect[i]);
-        /* 选中态是强调色实心；没选中是白色半透明，压在底部那条黑色半透明
-         * 控制条上刚好能看见，又不至于抢快门的注意力 */
-        lv_obj_set_style_bg_color(b, on ? UI_COLOR_ACCENT : lv_color_white(), 0);
-        lv_obj_set_style_bg_opa(b, on ? LV_OPA_COVER : LV_OPA_20, 0);
+        /* 控制条已经全透明，按钮必须自带底板：选中 = 霓虹青实心 + 深墨字，
+         * 未选中 = 深空墨底 + 青色细边 + 浅色字。两种状态在明暗画面上都清楚。 */
+        lv_obj_set_style_bg_color(b, on ? UI_COLOR_ACCENT : UI_COLOR_OVERLAY, 0);
+        lv_obj_set_style_bg_opa(b, on ? LV_OPA_COVER : LV_OPA_70, 0);
+        lv_obj_set_style_border_color(b, UI_COLOR_ACCENT, 0);
+        lv_obj_set_style_border_opa(b, on ? LV_OPA_COVER : LV_OPA_40, 0);
+        lv_obj_t *lbl = lv_obj_get_child(b, 0);
+        if (lbl != NULL) {
+            lv_obj_set_style_text_color(lbl, on ? UI_COLOR_ON_ACCENT : UI_COLOR_TEXT, 0);
+        }
     }
 }
 
@@ -303,13 +311,16 @@ static lv_obj_t *create_filter_button(lv_obj_t *parent, int idx)
     lv_obj_set_size(btn, FILTER_BTN_W, FILTER_BTN_H);
     lv_obj_set_style_radius(btn, FILTER_BTN_H / 2, 0);
     lv_obj_set_style_shadow_width(btn, 0, 0);
+    /* 细边 + 局部底板由 refresh_filter_buttons() 按选中态最终设定 */
+    lv_obj_set_style_border_width(btn, 1, 0);
+    lv_obj_set_style_border_color(btn, UI_COLOR_ACCENT, 0);
     lv_obj_set_ext_click_area(btn, 8);
     lv_obj_add_event_cb(btn, filter_cb, LV_EVENT_CLICKED, (void *)(intptr_t)idx);
 
     lv_obj_t *lbl = lv_label_create(btn);
     lv_label_set_text(lbl, s_filter_text[idx]);
     lv_obj_set_style_text_font(lbl, UI_FONT_BODY, 0);
-    lv_obj_set_style_text_color(lbl, lv_color_white(), 0);
+    lv_obj_set_style_text_color(lbl, UI_COLOR_TEXT, 0);
     lv_obj_center(lbl);
 
     return btn;
@@ -375,12 +386,11 @@ lv_obj_t *page_camera_create(lv_obj_t *parent)
     lv_obj_set_style_bg_color(s_img, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(s_img, LV_OPA_COVER, 0);
 
-    /* 顶部条 */
+    /* 顶部容器只负责摆放 / 对齐返回键，本身完全透明，画面一直铺到屏幕上边 */
     lv_obj_t *top = lv_obj_create(root);
     lv_obj_set_size(top, LV_PCT(100), TOP_BAR_H);
     lv_obj_align(top, LV_ALIGN_TOP_MID, 0, 0);
-    lv_obj_set_style_bg_color(top, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(top, LV_OPA_50, 0);
+    lv_obj_set_style_bg_opa(top, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(top, 0, 0);
     lv_obj_set_style_radius(top, 0, 0);
     lv_obj_set_style_pad_all(top, 0, 0);
@@ -389,7 +399,14 @@ lv_obj_t *page_camera_create(lv_obj_t *parent)
     lv_obj_t *back = lv_btn_create(top);
     lv_obj_set_size(back, BACK_BTN_W, TOP_BAR_H - 4);
     lv_obj_align(back, LV_ALIGN_LEFT_MID, 4, 0);
-    lv_obj_set_style_bg_opa(back, LV_OPA_TRANSP, 0);
+    /* 悬浮按钮自带一块深空墨底 + 青色细边：没有整条遮罩之后，
+     * 明亮画面上的箭头靠这块底板才看得清。尺寸 / 位置 / 点击区 / 回调不变。 */
+    lv_obj_set_style_bg_color(back, UI_COLOR_OVERLAY, 0);
+    lv_obj_set_style_bg_opa(back, LV_OPA_70, 0);
+    lv_obj_set_style_border_width(back, 1, 0);
+    lv_obj_set_style_border_color(back, UI_COLOR_ACCENT, 0);
+    lv_obj_set_style_border_opa(back, LV_OPA_60, 0);
+    lv_obj_set_style_radius(back, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_shadow_width(back, 0, 0);
     lv_obj_set_ext_click_area(back, 12);    /* 见 ui_theme.c 的说明 */
 
@@ -397,7 +414,7 @@ lv_obj_t *page_camera_create(lv_obj_t *parent)
     lv_obj_t *arrow = lv_label_create(back);
     lv_label_set_text(arrow, LV_SYMBOL_LEFT);
     lv_obj_set_style_text_font(arrow, UI_FONT_TITLE, 0);
-    lv_obj_set_style_text_color(arrow, lv_color_white(), 0);
+    lv_obj_set_style_text_color(arrow, UI_COLOR_ACCENT, 0);
     lv_obj_center(arrow);
 
     /* 提示条：居中偏上，拍照结果在这里反馈 */
@@ -405,19 +422,22 @@ lv_obj_t *page_camera_create(lv_obj_t *parent)
     lv_label_set_text(s_toast, "");
     lv_obj_set_style_text_font(s_toast, UI_FONT_SMALL, 0);
     lv_obj_set_style_text_color(s_toast, lv_color_white(), 0);
-    lv_obj_set_style_bg_color(s_toast, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(s_toast, LV_OPA_70, 0);
+    /* 拍照结果提示是「有文字的局部底」，保留；配色跟主题提示条一致 */
+    lv_obj_set_style_bg_color(s_toast, UI_COLOR_BAR, 0);
+    lv_obj_set_style_bg_opa(s_toast, LV_OPA_90, 0);
+    lv_obj_set_style_border_width(s_toast, 1, 0);
+    lv_obj_set_style_border_color(s_toast, UI_COLOR_SEP, 0);
     lv_obj_set_style_radius(s_toast, 6, 0);
     lv_obj_set_style_pad_all(s_toast, 5, 0);
     lv_obj_align(s_toast, LV_ALIGN_TOP_MID, 0, TOP_BAR_H + 8);
     lv_obj_add_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
 
-    /* 底部控制条 + 快门 */
+    /* 底部容器同样完全透明：快门与两个滤镜按钮悬浮在画面上，
+     * 按钮之间的空隙能直接看到摄像头画面 */
     lv_obj_t *bottom = lv_obj_create(root);
     lv_obj_set_size(bottom, LV_PCT(100), BOTTOM_BAR_H);
     lv_obj_align(bottom, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_set_style_bg_color(bottom, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(bottom, LV_OPA_50, 0);
+    lv_obj_set_style_bg_opa(bottom, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(bottom, 0, 0);
     lv_obj_set_style_radius(bottom, 0, 0);
     lv_obj_set_style_pad_all(bottom, 0, 0);
@@ -426,8 +446,8 @@ lv_obj_t *page_camera_create(lv_obj_t *parent)
     s_shutter = ui_round_button_create(bottom, SHUTTER_SIZE, lv_color_white());
     lv_obj_center(s_shutter);
     lv_obj_set_style_outline_width(s_shutter, 3, 0);
-    lv_obj_set_style_outline_color(s_shutter, UI_COLOR_TEXT_SUB, 0);
-    lv_obj_set_style_outline_opa(s_shutter, LV_OPA_60, 0);
+    lv_obj_set_style_outline_color(s_shutter, UI_COLOR_ACCENT, 0);
+    lv_obj_set_style_outline_opa(s_shutter, LV_OPA_80, 0);
     lv_obj_set_style_outline_pad(s_shutter, 3, 0);
     lv_obj_add_event_cb(s_shutter, shutter_cb, LV_EVENT_CLICKED, NULL);
 
