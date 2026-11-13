@@ -5,19 +5,19 @@
  *
  *   GET  /api/status      → 整机状态（firmware = 发版版本号，build = 编译时间戳）
  *   GET  /api/frame.jpg   → 单帧 JPEG（取景轮询）
- *   POST /api/capture     → 拍一张存 TF 卡，回 {ok,path}
+ *   POST /api/capture     → 拍一张存 TF 卡，回 {ok,path}（屏幕跟到取景页）
  *   GET  /api/photos      → {ok,total,photos:[{name,size}]}，按文件名倒序
  *   GET  /api/photo?name= → 原图 JPEG
  *   GET  /api/music       → {ok,count,tracks:[{index,name}],state,index,name,position,duration,volume}
  *   POST /api/music       → action=play&value=N | toggle | pause | resume | next | prev
- *                            | stop | volume&value=0~100 | seek&value=ms
+ *                            | stop | volume&value=0~100 | seek&value=ms（屏幕跟到播放器）
  *   GET  /api/led         → {ok,active,effect,brightness,h,s}
- *   POST /api/led         → effect=0|1|2，可带 h / s / brightness
+ *   POST /api/led         → effect=0|1|2，可带 h / s / brightness（**不切屏**，高频）
  *   GET  /api/module      → {ok,selected,implemented:[...]}
- *   POST /api/module      → id=0|1|2|3
- *   POST /api/camera      → effect=0|1|2 | action=start|stop
+ *   POST /api/module      → id=0|1|2|3（屏幕跟到 灯板 / 履带车 页）
+ *   POST /api/camera      → effect=0|1|2 | action=start|stop（start 屏幕跟到取景页）
  *   POST /api/tank        → x/y=-100..100 履带车矢量（模块未启用回 409，
- *                           900ms 无新矢量自动归零）
+ *                           900ms 无新矢量自动归零；**不切屏**，高频）
  *
  * 几条刻意的取舍：
  *
@@ -36,6 +36,13 @@
  *
  * 4. **不做 U 盘模式、Wi-Fi/邮箱配置、照片删除与邮件。** 前两个会改整机形态
  *    或写 NVS，后两个在本地屏上做更可靠；这些都不适合做成一个 GET 就能触发。
+ *
+ * 5. **显式动作会让下位机屏幕跟随（v1.2.0）。** 拍照 / 进取景 → 取景页，
+ *    音乐任意操作 → 播放器页，选模块 → 灯板 / 履带车页。**GET 一律不切**：
+ *    上位机每 1~3 秒就要拉 status / frame / music，GET 能切页的话屏幕就成了
+ *    被上位机牵着走的幻灯片。/api/led、/api/tank 这种 100ms 级的高频 POST 也
+ *    不切——模块页和取景页互斥，把屏幕拽走会停掉相机，反过来打断上位机自己
+ *    的实时画面。屏幕上停在设置 / 工作模式时不抢（物理用户正在做的事）。
  * ============================================================================
  */
 
@@ -64,6 +71,7 @@
 #include "app_storage.h"
 #include "app_tank.h"
 #include "app_wifi.h"
+#include "ui.h"
 
 static const char *TAG = "web";
 
@@ -167,6 +175,38 @@ static esp_err_t send_err(httpd_req_t *req, int code, const char *msg)
     cJSON_AddBoolToObject(root, "ok", false);
     cJSON_AddStringToObject(root, "error", msg ? msg : "error");
     return send_json(req, code, root);
+}
+
+/*---------------------------------------------------------------------------
+ * 屏幕跟随：上位机按了某个键，下位机跳到对应页面
+ *
+ * 只认「用户在上位机点了按钮」这类显式动作（拍照 / 播放 / 选模块 / 进取景）。
+ * GET 一律不切——上位机每 1~3 秒就要拉一次 status、frame、music，让 GET 也能
+ * 切页的话屏幕会一直被人拽着走。
+ *
+ * 两个刻意的例外：
+ *  - 屏幕上停在「设置 / 工作模式」时不抢：那是物理用户正在做的事，切走会丢掉
+ *    未保存的选择；Wi-Fi 扫描、U 盘模式都是从设置页挂上去的浮层，也算这一类。
+ *  - 摇杆 / 灯板滑块那种 100ms 级的高频 POST 不切（见 h_tank_set / h_led_set
+ *    的注释）：上位机在取景页拖滑块时把屏幕拽去模块页，会连带把相机停掉，
+ *    上位机的实时画面跟着断，等于自己打自己。
+ *
+ * 调用点都在响应发出之后：切页要拿 LVGL 锁、建新页面，慢的时候几十毫秒，
+ * 不能让上位机等这个。锁拿不到（LVGL 正在渲染）就这次不切，下次动作再来。
+ *-------------------------------------------------------------------------*/
+#define WEB_UI_LOCK_TIMEOUT_MS  200
+
+static void ui_focus(ui_page_id_t page)
+{
+    ui_page_id_t cur = ui_current_page();
+    if (cur == page) {
+        return;
+    }
+    if (cur == UI_PAGE_SETTINGS || cur == UI_PAGE_WORKMODE) {
+        ESP_LOGD(TAG, "ui focus %d skipped: user is on page %d", (int)page, (int)cur);
+        return;
+    }
+    ui_goto_wait(page, WEB_UI_LOCK_TIMEOUT_MS);
 }
 
 /*---------------------------------------------------------------------------
@@ -299,7 +339,9 @@ static esp_err_t h_capture(httpd_req_t *req)
     cJSON *root = cJSON_CreateObject();
     cJSON_AddBoolToObject(root, "ok", true);
     cJSON_AddStringToObject(root, "path", path);
-    return send_json(req, 200, root);
+    esp_err_t sent = send_json(req, 200, root);
+    ui_focus(UI_PAGE_CAMERA);       /* 拍照 = 上位机在取景，屏幕跟到取景页 */
+    return sent;
 }
 
 static esp_err_t h_camera_cfg(httpd_req_t *req)
@@ -308,7 +350,12 @@ static esp_err_t h_camera_cfg(httpd_req_t *req)
     char action[16];
     if (q_str(req, "action", action, sizeof(action))) {
         if (strcmp(action, "start") == 0) {
-            return (ensure_camera() == ESP_OK) ? send_ok(req) : send_err(req, 503, "camera unavailable");
+            if (ensure_camera() != ESP_OK) {
+                return send_err(req, 503, "camera unavailable");
+            }
+            esp_err_t sent = send_ok(req);
+            ui_focus(UI_PAGE_CAMERA);   /* 上位机进取景 → 屏幕也进取景 */
+            return sent;
         }
         if (strcmp(action, "stop") == 0) {
             /* 只有本模块拉起来的才由本模块关，用户屏幕上的取景不归这里管 */
@@ -512,7 +559,9 @@ static esp_err_t h_music_ctl(httpd_req_t *req)
     }
     cJSON *root = cJSON_CreateObject();
     cJSON_AddBoolToObject(root, "ok", true);
-    return send_json(req, 200, root);
+    esp_err_t sent = send_json(req, 200, root);
+    ui_focus(UI_PAGE_MUSIC);        /* 播放/暂停/切歌/音量 → 屏幕切到播放器 */
+    return sent;
 }
 
 /*---------------------------------------------------------------------------
@@ -539,6 +588,10 @@ static esp_err_t h_led_set(httpd_req_t *req)
     if (!app_led2812_is_active()) {
         return send_err(req, 409, "led module not active");
     }
+
+    /* 这里**故意不切屏幕**：上位机拖滑块是 100ms 级的高频 POST，而模块页和取景
+     * 页互斥——把屏幕拽到灯板页会连带停掉相机，上位机自己的实时画面就断了。
+     * 切页交给一次性的 h_module_set（id=1）。 */
 
     char q[200];
     if (httpd_req_get_url_query_str(req, q, sizeof(q)) != ESP_OK) {
@@ -592,7 +645,16 @@ static esp_err_t h_module_set(httpd_req_t *req)
         return send_err(req, err == ESP_ERR_NOT_SUPPORTED ? 400 : 500,
                         err == ESP_ERR_NOT_SUPPORTED ? "module not implemented" : esp_err_to_name(err));
     }
-    return h_module_get(req);
+
+    esp_err_t sent = h_module_get(req);   /* 先把新状态回给上位机 */
+
+    /* 选中模块是「一次性的显式动作」，不像摇杆/滑块那样高频，适合让屏幕跟随：
+     * 上位机把模块切到灯板，屏幕上就停在灯板页，两边看到的是同一个东西。 */
+    ui_page_id_t page = UI_PAGE_MODULES;
+    if (id == APP_MODULE_LED2812)     page = UI_PAGE_MOD_LED;
+    else if (id == APP_MODULE_TANK)   page = UI_PAGE_MOD_TANK;
+    ui_focus(page);
+    return sent;
 }
 
 /*---------------------------------------------------------------------------
@@ -635,6 +697,9 @@ static esp_err_t h_tank_set(httpd_req_t *req)
     if (y < -100) y = -100;
     if (y > 100)  y = 100;
 
+    /* 同 h_led_set：摇杆推着走的时候不切屏幕（140ms 一次，且会抢相机）。 */
+
+
     app_tank_set_vector(x / 100.0f, y / 100.0f);
 
     if (s_tank_watchdog == NULL) {
@@ -665,6 +730,13 @@ static void web_idle_task(void *arg)
 
         int64_t now = esp_timer_get_time();
         if (s_last_frame_us != 0 && now - s_last_frame_us > CAM_IDLE_STOP_US) {
+            /* 屏幕上正停在取景页时不能放：v1.2.0 起拍照会把屏幕切到取景页，
+             * 这时即使上位机不再取帧，本地用户看到的也应该是一路活的预览，
+             * 而不是停在上位机取到的最后一帧上。离开取景页后 20s 照常释放。 */
+            if (ui_current_page() == UI_PAGE_CAMERA) {
+                s_last_frame_us = now;
+                continue;
+            }
             ESP_LOGI(TAG, "no preview for 20s, releasing camera");
             app_camera_stop();
             s_cam_owned_by_web = false;

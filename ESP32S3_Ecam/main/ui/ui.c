@@ -137,13 +137,19 @@ static void switch_page_locked(ui_page_id_t page)
     s_current_id = page;
 }
 
-void ui_goto(ui_page_id_t page)
+void ui_goto_wait(ui_page_id_t page, uint32_t timeout_ms)
 {
-    if (!lvgl_port_lock(0)) {
+    if (!lvgl_port_lock(timeout_ms)) {
+        ESP_LOGW(TAG, "goto %d skipped: lvgl lock busy", (int)page);
         return;
     }
     switch_page_locked(page);
     lvgl_port_unlock();
+}
+
+void ui_goto(ui_page_id_t page)
+{
+    ui_goto_wait(page, 0);
 }
 
 /*

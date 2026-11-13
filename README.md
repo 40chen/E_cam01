@@ -1,6 +1,6 @@
 # E_cam 智能相机与控制终端
 
-> **当前仓库版本 v1.1.0**（2026-11-12）。版本常量在 `ESP32S3_Ecam/main/firmware_version.h` 与 `ESP32C2_tank/src/firmware_version.h`（两份必须一致），S3 的 `/api/status` 与 C2 的 `/status` 都会上报；变更内容见文末「版本记录」。小程序 `R_rcbot_app` 是另一条独立版本线。
+> **当前仓库版本 v1.2.0**（2026-11-13）。版本常量在 `ESP32S3_Ecam/main/firmware_version.h` 与 `ESP32C2_tank/src/firmware_version.h`（两份必须一致），S3 的 `/api/status` 与 C2 的 `/status` 都会上报；变更内容见文末「版本记录」。小程序 `R_rcbot_app` 是另一条独立版本线。
 
 基于 ESP32-S3 的智能相机与控制终端项目，包含相机、音乐播放、TF 卡管理、外接 ESP32-C2 履带车控制，以及用于 API 用量和电脑硬件状态监控的 Windows 上位机。
 
@@ -88,6 +88,7 @@ python Ecam_Status_Display.py
 |---|---|---|---|
 | **v1.0.0** | 2026-10-10 | `ad2c4cd`（已 push 的 `origin/main`） | **已发布的基线版本**。三个子工程合仓：S3 主机固件（LVGL 触摸屏、相机 / 音乐 / TF 卡 / 邮件 / U 盘模式 / 副屏 / 外接模块）、C2 履带车固件（UART1 配网 + UDP 3333 + 网页遥控 + 500ms 看门狗）、Windows 上位机（API 用量反推 + 硬件监控 + 串口推送）。此时**没有 HTTP 控制桥**，S3 只能本地触摸屏操作，`/api/*` 尚不存在，也没有版本号宏 |
 | **v1.1.0** | 2026-11-12 | 本次（含 `0696963` / `a46aab1` / `3eefbdf`） | ① **HTTP 控制桥**（`0696963`）：新增 `main/app/app_web.c`，`esp_http_server` 起在 80 端口，13 条 `/api/*` 路由（整机状态 / 取景快照 / 拍照 / 相册 / 音乐 / 灯板 / 模块 / 相机滤镜 / 履带车矢量），让微信小程序与浏览器可远程控制相机。② **深空霓虹换肤**（`a46aab1`）：`ui_theme.h` 统一主题色板、取景页覆盖层改全透明，10 个 UI 文件编译通过。③ **`POST /api/tank`**（`3eefbdf`）：履带车矢量 x/y 取 -100..100，带 900ms 失控看门狗。④ 新增固件版本宏：`firmware` 改回报发版版本号、编译时间戳移到 `build`（S3 `/api/status`；C2 `/status` 同步新增 `firmware` 字段）。⑤ **接口文档对齐**：`app_web.c` 头注释补 `/api/tank`，并与小程序 `utils/ecam.js` / `utils/docs.js` / `README.md` 三处同步 |
+| **v1.2.0** | 2026-11-13 | 本次 | **上位机动作 → 下位机屏幕跟随**。`app_web.c` 新增 `ui_focus()`：`POST /api/capture`、`POST /api/camera?action=start` → 取景页；`POST /api/music` 任意 action → 播放器页；`POST /api/module?id=1\|2` → 灯板 / 履带车页。三条边界：`GET` 一律不切（上位机每秒轮询，切了屏幕会被牵着走）、`/api/led` 与 `/api/tank` 这类 100ms 级高频 `POST` 不切（模块页与取景页互斥，切走会停相机、反过来打断上位机画面）、屏幕上停在设置 / 工作模式时不抢。切页在响应发出之后做，新增 `ui_goto_wait(page, 200)`——`ui_goto()` 内部是 `lvgl_port_lock(0)` 试锁，从 httpd 任务调用时约一半会静默失败。C2 侧代码未变，仅随版本线抬版本号 |
 
 > C2 的 UART 握手 `#ok v1 tank` 里的 `v1` 是**链路协议版本**，不是本表的发版版本，不要跟着改。
 > 本版本线只覆盖本仓库。微信小程序 `R_rcbot_app` 与光剑仓库 `E_saber02` 各有独立版本线，版本号互不对齐；改串口行协议或 `/api/*` 契约时，仍按「两侧固件 + 各自 README + 小程序接口文档」同步的约定执行。

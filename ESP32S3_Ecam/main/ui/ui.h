@@ -35,8 +35,14 @@ typedef enum {
 /* 初始化 LVGL 端口与触摸，先显示 ERDCX 启动页，随后自动进入主菜单 */
 esp_err_t ui_init(void);
 
-/* 立即切换页面（任意任务可调） */
+/* 立即切换页面（任意任务可调）。内部按「试一次」拿 LVGL 锁，
+ * 拿不到就放弃——从别的任务调用、又必须切成功时用 ui_goto_wait。 */
 void ui_goto(ui_page_id_t page);
+
+/* 同上，但最多等 timeout_ms 拿 LVGL 锁。
+ * 为什么要这个：lvgl_port_lock(0) 是 try-lock，而 LVGL 任务每帧渲染都持锁
+ * 十几毫秒，从 httpd 任务里用 ui_goto() 切页大约有一半会静默失败。 */
+void ui_goto_wait(ui_page_id_t page, uint32_t timeout_ms);
 
 /* 就地推迟到下一次 LVGL 处理时切页（事件回调里用这个） */
 void ui_goto_async(ui_page_id_t page);
