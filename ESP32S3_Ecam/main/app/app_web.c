@@ -44,6 +44,8 @@
  *    被上位机牵着走的幻灯片。/api/led、/api/tank 这种 100ms 级的高频 POST 也
  *    不切——模块页和取景页互斥，把屏幕拽走会停掉相机，反过来打断上位机自己
  *    的实时画面。屏幕上停在设置 / 工作模式时不抢（物理用户正在做的事）。
+ *    v1.3.0 起切页改用 ui_goto_deferred()：httpd 任务只投递一次异步调用，
+ *    页面由 LVGL 任务重建，不再拿锁同步建控件（避免触摸与渲染一起卡住）。
  * ============================================================================
  */
 
@@ -776,6 +778,13 @@ esp_err_t app_web_start(void)
         return ESP_OK;
     }
 
+    /* 微信小程序的请求头远大于 curl：User-Agent + Referer + 各种
+     * X-WECHAT-* 加起来常到 700~1200 字节，HTTPD 默认只给 512
+     * (CONFIG_HTTPD_MAX_REQ_HDR_LEN)，超了直接回 431
+     * "Header fields are too long"，上位机表现成「点任何按钮都报错」。
+     * 这个上限在 IDF 5.x 是**编译期 Kconfig**，不是 httpd_config_t 的
+     * 运行期字段：值在 sdkconfig 的 CONFIG_HTTPD_MAX_REQ_HDR_LEN（已设
+     * 2048），sdkconfig.defaults 里也有同名兜底。别在这里写赋值。 */
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port = WEB_PORT;
     cfg.max_uri_handlers = sizeof(ROUTES) / sizeof(ROUTES[0]);

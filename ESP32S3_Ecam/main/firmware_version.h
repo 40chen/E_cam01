@@ -5,10 +5,16 @@
  *   v1.0.0 = 已 push 到 origin/main 的基线（ad2c4cd, 2026-10-10）
  *   v1.1.0 = HTTP 控制桥 / 深空霓虹 UI / POST /api/tank + 文档对齐
  *   v1.2.0 = 上位机显式动作让下位机屏幕跟随（拍照→取景页、音乐→播放器、
- *            选模块→灯板/履带车），GET 与高频 POST 不切屏；UI 新增 ui_goto_wait()
- *   v1.3.0 = 本次：触摸手感修复 —— 触摸采样 30ms→10ms、拖动门限 10→18px、
+ *            选模块→灯板/履带车），GET 与高频 POST 不切屏；当时新增
+ *            ui_goto_wait()（v1.3.0 起已改 ui_goto_deferred，见下行）
+ *   v1.3.0 = 触摸手感修复 —— 触摸采样 30ms→10ms、拖动门限 10→18px、
  *            LVGL 任务优先级 4→6；/api/frame.jpg 改 QVGA 编码（1/4 计算量）、
  *            屏幕跟随改 ui_goto_deferred 由 LVGL 任务重建页面
+ *   v1.3.1 = 修 HTTP 431「header fields are too long」：httpd 请求头上限
+ *            CONFIG_HTTPD_MAX_REQ_HDR_LEN 默认 512 字节，微信小程序的
+ *            UA + Referer + X-WECHAT-* 常到 700~1200 字节，超了被 httpd
+ *            拒成 431，上位机表现为「点任何按钮都报错」。该上限是编译期
+ *            Kconfig，改在 sdkconfig（2048，sdkconfig.defaults 同步兜底）。
  *
  * 改版本号时必须同步四处：
  *   1) 本文件
@@ -21,5 +27,5 @@
  * ==========================================================================*/
 #pragma once
 
-#define FW_VERSION      "v1.3.0"
+#define FW_VERSION      "v1.3.1"
 #define FW_BUILD_STAMP  __DATE__ " " __TIME__

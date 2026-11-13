@@ -79,6 +79,13 @@ CONFIG_TINYUSB_MSC_BUFSIZE=4096
 CONFIG_CAMERA_DMA_BUFFER_SIZE_MAX=16384
 # CONFIG_CAMERA_PSRAM_DMA is not set
 
+# HTTP 请求头缓冲区：Wi-Fi 上只有手机客户端（微信小程序），它的 UA / Referer /
+# X-WECHAT-* 头部常到 700~1200 字节，IDF 默认 512 会让 httpd 直接回
+# 431 "Header fields are too long"，上位机表现为「点任何按钮都报错」。
+# 2048 足够（7 socket × 2KB ≈ 14KB 堆）。仅重新生成 sdkconfig 时生效，
+# 已有 sdkconfig 需同步改 CONFIG_HTTPD_MAX_REQ_HDR_LEN。
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048
+
 # NOTE: a vendor class (CONFIG_TINYUSB_VENDOR_COUNT) was briefly enabled here for
 # the "USB Display" mode (device as a PC monitor). That mode was removed on
 # 2026-09-26 because it needs a Windows IDD driver that would not start on the
