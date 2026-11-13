@@ -206,7 +206,9 @@ static void ui_focus(ui_page_id_t page)
         ESP_LOGD(TAG, "ui focus %d skipped: user is on page %d", (int)page, (int)cur);
         return;
     }
-    ui_goto_wait(page, WEB_UI_LOCK_TIMEOUT_MS);
+    /* 只投递，页面由 LVGL 任务自己重建：在这里同步建页面会把 LVGL 锁占几十
+     * 毫秒，触摸读取跟着停——见 ui.h 的 ui_goto_deferred */
+    ui_goto_deferred(page, WEB_UI_LOCK_TIMEOUT_MS);
 }
 
 /*---------------------------------------------------------------------------
@@ -309,7 +311,7 @@ static esp_err_t h_frame(httpd_req_t *req)
 
     uint8_t *jpg = NULL;
     size_t len = 0;
-    err = app_camera_snapshot_jpeg(&jpg, &len);
+    err = app_camera_preview_jpeg(&jpg, &len);
     if (err != ESP_OK || jpg == NULL) {
         return send_err(req, 503, "snapshot failed");
     }

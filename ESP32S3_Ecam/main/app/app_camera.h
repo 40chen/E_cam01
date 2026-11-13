@@ -63,12 +63,18 @@ void app_camera_set_frame_cb(app_camera_frame_cb_t cb, void *user);
 esp_err_t app_camera_capture(char *out_path, size_t path_len);
 
 /*
- * 抓拍一帧 -> 软件 JPEG 编码 -> **留在内存里**，给 HTTP 预览用（app_web）。
+ * 抓一帧 -> 缩到 QVGA(320x240) -> 软件 JPEG 编码 -> **留在内存里**，
+ * 给 HTTP 预览用（app_web 的 GET /api/frame.jpg）。
  *
- * 与 app_camera_capture 共用同一把串行锁和同一个 quality，区别只是不落盘：
- * 落盘会污染相册，而取景轮询一秒一次。
+ * 为什么是 QVGA 而不是原帧的 VGA：这个接口被上位机每秒轮询一次，而编码是在
+ * httpd 任务里做的，VGA 一次要几百毫秒，期间 LVGL 任务（触摸读取 + 渲染）
+ * 被压住，屏幕上就是"触摸一阵一阵不跟手"。缩一半之后像素数 1/4，编码时间
+ * 也降到 1/4；而屏幕本身只有 320x240，上位机看到的细节没有损失。
+ *
+ * 与 app_camera_capture 共用同一把串行锁和同一个 quality，区别只是不落盘、
+ * 并且先缩放：落盘会污染相册，而取景轮询一秒一次。
  *
  * 成功后 *out_jpg 是 malloc 出来的一块，**调用方负责 free()**；
  * 失败时 *out_jpg 为 NULL。相机没在跑时返回 ESP_ERR_INVALID_STATE。
  */
-esp_err_t app_camera_snapshot_jpeg(uint8_t **out_jpg, size_t *out_len);
+esp_err_t app_camera_preview_jpeg(uint8_t **out_jpg, size_t *out_len);

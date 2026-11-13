@@ -179,6 +179,24 @@ void ui_goto_async(ui_page_id_t page)
     lv_async_call(async_goto_cb, NULL);
 }
 
+void ui_goto_deferred(ui_page_id_t page, uint32_t timeout_ms)
+{
+    /*
+     * 只投递、不在这里切。见 ui.h 的说明：httpd 任务如果拿着 LVGL 锁去
+     * 重建页面（music/photo 页是几百个 lv_obj_create），LVGL 任务就进不来，
+     * 触摸读取和渲染一起停摆，表现为"屏幕上点了没反应"。
+     *
+     * s_pending_page / s_pending_valid 只在持锁时读写，所以这里必须先拿锁
+     * 再调 ui_goto_async —— 它是给"已经在 LVGL 上下文里"的调用方用的。
+     */
+    if (!lvgl_port_lock(timeout_ms)) {
+        ESP_LOGW(TAG, "deferred goto %d skipped: lvgl lock busy", (int)page);
+        return;
+    }
+    ui_goto_async(page);
+    lvgl_port_unlock();
+}
+
 void ui_go_home(void)
 {
     ui_goto(UI_PAGE_HOME);

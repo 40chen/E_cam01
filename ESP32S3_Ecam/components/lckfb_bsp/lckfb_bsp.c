@@ -354,6 +354,50 @@ static esp_err_t touch_init(void)
     return ESP_OK;
 }
 
+/*---------------------------------------------------------------------------
+ * 触摸输入参数
+ *-------------------------------------------------------------------------*/
+/*
+ * 面板没接 INT 引脚（tp_cfg.int_gpio_num = NC），esp_lcd_touch 只能靠 LVGL 的
+ * 读定时器轮询，周期就是 LV_INDEV_DEF_READ_PERIOD（30ms）。
+ *
+ * 30ms 对"一直按住不放"没影响，但对**轻点**是硬伤：一次快速点击的实际按压
+ * 常常只有 20~30ms，正好落在两次采样之间，整拍被错过——表现出来就是"有时候
+ * 点得动、有时候点不动，得点两次"。
+ *
+ * 改成 10ms（100Hz）。代价是每拍一次 I2C 读：FT5x06 一次读 1+5*6 字节，
+ * 400kHz 下约 1ms，占空比 10%，正好和触摸芯片自己 100Hz 的报点率对齐——
+ * 再快也没有新数据了。
+ */
+#define BSP_TOUCH_READ_PERIOD_MS 10
+
+/*
+ * 拖动门限 10 → 18px。
+ *
+ * LVGL 默认 LV_INDEV_DEF_SCROLL_LIMIT = 10，而这个宏写死在 lv_hal_indev.h、
+ * Kconfig 里没有，只能在运行时改驱动结构体。判定逻辑是：按下后指针累计位移
+ * 超过 scroll_limit 就进入拖动，立刻给被按的控件发 LV_EVENT_PRESS_LOST——
+ * 按钮的 CLICKED 永远不会来。2.4 寸屏上手指落下时那点滚动很容易超过 10px，
+ * 于是"明明按在按钮上却没反应"。
+ *
+ * 本工程几乎所有页面根容器都 clear 了 SCROLLABLE，真正要滚列表的只有相册和
+ * 音乐列表，18px 对它们仍然好拖。
+ */
+#define BSP_TOUCH_SCROLL_LIMIT   18
+
+static void touch_indev_tune(lv_indev_t *indev)
+{
+    if (indev == NULL || indev->driver == NULL) {
+        return;
+    }
+    if (indev->driver->read_timer != NULL) {
+        lv_timer_set_period(indev->driver->read_timer, BSP_TOUCH_READ_PERIOD_MS);
+    }
+    indev->driver->scroll_limit = BSP_TOUCH_SCROLL_LIMIT;
+    ESP_LOGI(TAG, "touch: read every %dms, scroll limit %dpx",
+             BSP_TOUCH_READ_PERIOD_MS, BSP_TOUCH_SCROLL_LIMIT);
+}
+
 esp_err_t bsp_lvgl_start(void)
 {
     ESP_RETURN_ON_FALSE(s_panel_handle != NULL, ESP_ERR_INVALID_STATE, TAG,
@@ -367,6 +411,21 @@ esp_err_t bsp_lvgl_start(void)
      * 这些都是深调用链，栈溢出会直接复位，而且现场看不出是这个原因。
      */
     lvgl_cfg.task_stack = 6144;
+    /*
+     * 优先级 4 → 6。**触摸读取就发生在这个任务里**（esp_lvgl_port 的 indev
+     * 读回调由 lv_timer_handler 调用，整段在 LVGL 锁内），所以它的调度优先级
+     * 直接决定"点了多久才有反应"。
+     *
+     * 原来 4 比下面这些都低或持平，于是只要它们在跑，触摸就被压着：
+     *   - httpd 任务 5（HTTPD_DEFAULT_CONFIG）：/api/frame.jpg 一次 VGA q90
+     *     软编码是几百毫秒，手机轮询期间正好压在触摸上；
+     *   - 音频解码 4（AUDIO_TASK_PRIO）；
+     *   - 取景任务 3（cam_preview，15fps 缩放 + 触发整屏重绘）。
+     *
+     * 提到 6 之后 LVGL 能抢占这些任务；它自己每轮 lv_timer_handler 之后都会
+     * vTaskDelay 让出 CPU，不会反过来把它们饿死（WiFi/lwIP 是 18~23，仍在上面）。
+     */
+    lvgl_cfg.task_priority = 6;
     ESP_RETURN_ON_ERROR(lvgl_port_init(&lvgl_cfg), TAG, "lvgl port init failed");
 
     const lvgl_port_display_cfg_t disp_cfg = {
@@ -400,6 +459,9 @@ esp_err_t bsp_lvgl_start(void)
         s_lvgl_indev = lvgl_port_add_touch(&touch_cfg);
         if (s_lvgl_indev == NULL) {
             ESP_LOGW(TAG, "lvgl add touch failed; UI will be read-only");
+        } else {
+            /* 采样率与拖动门限见 touch_indev_tune 上方的注释 */
+            touch_indev_tune(s_lvgl_indev);
         }
     } else {
         ESP_LOGW(TAG, "touch not available; UI will be read-only");

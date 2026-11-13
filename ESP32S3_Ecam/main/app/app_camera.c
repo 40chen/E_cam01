@@ -54,6 +54,18 @@ static void                 *s_frame_user = NULL;
 static uint16_t *s_preview_buf[2] = { NULL, NULL };
 static int       s_preview_idx = 0;          /* 当前交给界面的那块 */
 
+/*
+ * /api/frame.jpg 编码用的 QVGA 缓冲（惰性分配、常驻 PSRAM）。
+ *
+ * 为什么单独一块：这个接口每秒被轮询一次，原先是对 VGA 原帧直接 frame2jpg，
+ * 一次软编码要几百毫秒，而且是在 **httpd 任务（优先级 5）** 里跑的——直接
+ * 把 LVGL 任务（原先 4）压住，触摸读取和渲染一起停摆，手感就是"屏幕突然
+ * 不跟手"。缩到 QVGA 之后像素数是 1/4，编码时间也降到 1/4 左右。
+ *
+ * 缩到 QVGA 也正好和屏幕、和小程序那边文档写的 320x240 一致。
+ */
+static uint16_t *s_http_buf = NULL;
+
 /* 用户选的特效。相机关着的时候也得记住，见 app_camera_start() 里的补写 */
 static app_camera_effect_t s_effect = APP_CAM_EFFECT_NORMAL;
 
@@ -436,8 +448,9 @@ done:
     return ret;
 }
 
-/* 与上面同一条取帧 + 编码路径，只是不落盘（HTTP 预览用，见 app_web.c） */
-esp_err_t app_camera_snapshot_jpeg(uint8_t **out_jpg, size_t *out_len)
+/* 与上面同一条取帧路径，只是不落盘，并且先缩到 QVGA 再编码（HTTP 预览用，
+ * 见 app_web.c 的 h_frame）。缩小的理由见 s_http_buf 的注释。 */
+esp_err_t app_camera_preview_jpeg(uint8_t **out_jpg, size_t *out_len)
 {
     if (out_jpg == NULL || out_len == NULL) {
         return ESP_ERR_INVALID_ARG;
@@ -455,14 +468,39 @@ esp_err_t app_camera_snapshot_jpeg(uint8_t **out_jpg, size_t *out_len)
     esp_err_t ret = ESP_FAIL;
     camera_fb_t *fb = esp_camera_fb_get();
     if (fb == NULL) {
-        ESP_LOGW(TAG, "snapshot: no frame");
+        ESP_LOGW(TAG, "http frame: no frame");
         goto snap_done;
+    }
+
+    /*
+     * 只有"传感器输出正好是预览的两倍"才缩（正常就是 VGA -> QVGA）。
+     * 尺寸对不上就原样编码——宁可这一帧慢一点，也不要按错误的行宽抽样
+     * 读越界。
+     */
+    camera_fb_t small;
+    camera_fb_t *src = fb;
+    if (fb->width == PREVIEW_W * 2 && fb->height == PREVIEW_H * 2) {
+        if (s_http_buf == NULL) {
+            s_http_buf = heap_caps_malloc((size_t)PREVIEW_W * PREVIEW_H * 2,
+                                          MALLOC_CAP_SPIRAM);
+        }
+        if (s_http_buf != NULL) {
+            downscale_half((const uint16_t *)fb->buf, (int)fb->width,
+                           s_http_buf, PREVIEW_W, PREVIEW_H);
+            memset(&small, 0, sizeof(small));
+            small.buf = (uint8_t *)s_http_buf;
+            small.len = (size_t)PREVIEW_W * PREVIEW_H * 2;
+            small.width = PREVIEW_W;
+            small.height = PREVIEW_H;
+            small.format = PIXFORMAT_RGB565;
+            src = &small;
+        }
     }
 
     uint8_t *jpg = NULL;
     size_t jpg_len = 0;
-    if (!frame2jpg(fb, JPEG_QUALITY, &jpg, &jpg_len) || jpg == NULL) {
-        ESP_LOGW(TAG, "snapshot: jpeg encode failed");
+    if (!frame2jpg(src, JPEG_QUALITY, &jpg, &jpg_len) || jpg == NULL) {
+        ESP_LOGW(TAG, "http frame: jpeg encode failed");
         esp_camera_fb_return(fb);
         goto snap_done;
     }

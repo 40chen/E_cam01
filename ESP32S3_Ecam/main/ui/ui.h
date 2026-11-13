@@ -47,6 +47,17 @@ void ui_goto_wait(ui_page_id_t page, uint32_t timeout_ms);
 /* 就地推迟到下一次 LVGL 处理时切页（事件回调里用这个） */
 void ui_goto_async(ui_page_id_t page);
 
+/*
+ * 从别的任务（httpd / 蓝牙回调…）请求切页：拿锁只为了**投递**，真正的
+ * 销毁 + 重建留给 LVGL 任务自己做。
+ *
+ * 为什么不直接用 ui_goto_wait：页面的 create 是几百个 lv_obj_create，整个
+ * 过程都在 LVGL 锁里。放着 LVGL 任务自己干没事（它本来就在锁内跑），但让
+ * httpd 任务拿着锁建页面，LVGL 任务就进不来——触摸读取和渲染一起停摆几十
+ * 毫秒，手感上是"点了没反应"。这里只投递，锁的持有时间降到微秒级。
+ */
+void ui_goto_deferred(ui_page_id_t page, uint32_t timeout_ms);
+
 /* 回到主菜单 */
 void ui_go_home(void);
 void ui_go_home_async(void);
