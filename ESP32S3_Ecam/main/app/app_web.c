@@ -4,7 +4,8 @@
  * 接口契约（小程序 utils/ecam.js 与这里靠字段名耦合，改一边必须改另一边）：
  *
  *   GET  /api/status      → 整机状态（firmware = 发版版本号，build = 编译时间戳）
- *   GET  /api/frame.jpg   → 单帧 JPEG（取景轮询）
+ *   GET  /api/frame.jpg   → 单帧 JPEG（取景轮询；先缩到 QVGA 再编码，
+ *                            见 app_camera_preview_jpeg()）
  *   POST /api/capture     → 拍一张存 TF 卡，回 {ok,path}（屏幕跟到取景页）
  *   GET  /api/photos      → {ok,total,photos:[{name,size}]}，按文件名倒序
  *   GET  /api/photo?name= → 原图 JPEG
