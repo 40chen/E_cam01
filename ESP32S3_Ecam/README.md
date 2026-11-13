@@ -35,12 +35,14 @@
 具体格式见"外接模块 → 履带车"一节，那边也有一份对应的说明。
 
 > 版本与新增能力（2026-11-13 补记）：仓库级版本记录见 `../README.md`，本目录固件的
-> 版本号在 `main/firmware_version.h`（当前 v1.2.0）。v1.1.0 新增了
+> 版本号在 `main/firmware_version.h`（当前 v1.3.0）。v1.1.0 新增了
 > `main/app/app_web.c` 的 HTTP 控制桥（80 端口、13 条 `/api/*` 路由）与
 > `main/ui/` 的深空霓虹主题；v1.2.0 加的是**屏幕跟随**——上位机拍照 / 进取景 /
 > 音乐控制 / 选模块时，屏幕切到对应页（`app_web.c` 的 `ui_focus()`），`GET` 与
-> `/api/led`、`/api/tank` 这类高频 `POST` 不切，停在设置 / 工作模式页也不抢，
-> 因此 UI 侧新增了带超时取锁的 `ui_goto_wait()`；**接口契约以 `app_web.c` 文件头
+> `/api/led`、`/api/tank` 这类高频 `POST` 不切，停在设置 / 工作模式页也不抢；
+> v1.3.0 修**触摸手感**——采样 30ms→10ms、拖动门限 10→18px、LVGL 任务优先级
+> 4→6，并且 `/api/frame.jpg` 改 QVGA 编码、屏幕跟随改 `ui_goto_deferred()`
+> 由 LVGL 任务重建页面；**接口契约以 `app_web.c` 文件头
 > 注释和小程序 `R_rcbot_app/utils/ecam.js` 为准**，本文其余章节描述的是触摸屏本地功能。
 
 ## 构建与烧录
