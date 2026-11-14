@@ -1,6 +1,6 @@
 # E_cam 智能相机与控制终端
 
-> **当前仓库版本 v1.3.1**（2026-11-13）。版本常量在 `ESP32S3_Ecam/main/firmware_version.h` 与 `ESP32C2_tank/src/firmware_version.h`（两份必须一致），S3 的 `/api/status` 与 C2 的 `/status` 都会上报；变更内容见文末「版本记录」。小程序 `R_rcbot_app` 是另一条独立版本线。
+> **当前仓库版本 v1.3.2**（2026-11-14）。版本常量在 `ESP32S3_Ecam/main/firmware_version.h` 与 `ESP32C2_tank/src/firmware_version.h`（两份必须一致），S3 的 `/api/status` 与 C2 的 `/status` 都会上报；变更内容见文末「版本记录」。小程序 `R_rcbot_app` 是另一条独立版本线。
 
 基于 ESP32-S3 的智能相机与控制终端项目，包含相机、音乐播放、TF 卡管理、外接 ESP32-C2 履带车控制，以及用于 API 用量和电脑硬件状态监控的 Windows 上位机。
 
@@ -92,6 +92,8 @@ python Ecam_Status_Display.py
 | **v1.3.0** | 2026-11-13 | `4765e40`（+ 文档补记 `0fea928` / `88ac473`） | **触摸手感修复**。① 触摸采样 30ms → 10ms：面板没接触摸中断脚，`esp_lcd_touch` 只能靠 LVGL 的读定时器轮询，30ms 一拍时一次快速轻点（20~30ms）会整拍落在空隙里被丢掉；10ms 与 FT5x06 自己 100Hz 的报点率对齐，一次读 31 字节在 400kHz 下约 1ms。② 拖动门限 `scroll_limit` 10 → 18px：LVGL 在按下后累计位移超过门限就进入拖动并立刻发 `LV_EVENT_PRESS_LOST`，按钮的 `CLICKED` 永远不来，2.4 寸屏上手指落下那点滚动很容易超过 10px。③ LVGL 任务优先级 4 → 6：触摸读回调就在该任务里跑，原来低于 httpd(5)、持平音频解码(4)，手机轮询取帧时直接被压住。④ `GET /api/frame.jpg` 改为先缩到 QVGA 再编码（像素 1/4、耗时约 1/4），原来对 VGA 原帧 q90 软编码要几百毫秒且整段在 httpd 任务里。⑤ 屏幕跟随改用新增的 `ui_goto_deferred()`：只持锁投递，页面由 LVGL 任务自己重建，不再让 httpd 任务拿着 LVGL 锁建几百个控件。C2 侧代码未变，仅随版本线抬号 |
 
 | **v1.3.1** | 2026-11-13 | `8a7ea8a`（+ 文档补记） | **修 HTTP 431「header fields are too long」**。上位机（微信小程序）点任何按钮都报这个错：ESP-IDF httpd 的请求头上限 `CONFIG_HTTPD_MAX_REQ_HDR_LEN` 默认只有 **512 字节**，而小程序请求头（User-Agent / Referer / X-WECHAT-*）常到 700~1200 字节，超了 httpd 直接回 431 并断开，业务接口一个都进不去。IDF 5.x 里这个上限是**编译期 Kconfig**，不是 `httpd_config_t` 的运行期字段，所以改在 `sdkconfig` 的 `CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048`（`sdkconfig.defaults` 同步兜底，7 个 socket × 2KB ≈ 14KB 堆，S3 上可忽略）。C2 侧代码未变，仅跟随版本线抬号 |
+
+| **v1.3.2** | 2026-11-14 | 本次提交（hash 见 git log） | **修「上位机点播放没反应」**。症状：小程序音乐标签里曲目列表能正常列出（`GET /api/music` 现场扫 TF 卡），但点播放/暂停/上一首/下一首一律没反应，接口回 `{"ok":false,"error":"ESP_ERR_INVALID_STATE"}`。根因：音频解码任务**只有设备屏幕的「音乐」页才会启动**（`ui/page_music.c` 里调 `app_audio_init()`），上位机直接从网页下发播放动作时命令队列 `s_cmd_q` 还是 NULL，`send_cmd()` 只能回 `ESP_ERR_INVALID_STATE`；后面那句 `ui_focus(UI_PAGE_MUSIC)` 切屏是异步的（页面由 LVGL 任务重建），救不了这一次调用。修法：`h_music_ctl` 先幂等地 `app_audio_init()`（任务已在就直接返回），曲目数为 0 时补扫一次；播放类动作前若相机在跑则先停相机（相机与音频抢内部 DMA RAM，与设备屏幕进音乐页的行为一致，之后上位机再取景时 `/api/frame.jpg` 的 `ensure_camera()` 会自动拉回来）。实测：play / next / prev / volume / seek / toggle 全部正常，position 与 duration 正常推进。C2 侧代码未变，仅跟随版本线抬号 |
 
 > 「基线」列写的是该版本对应的提交（v1.1.0 一行另列出构成它的三个功能提交）。本地 tag 目前只有 `v1.0.0`（`ad2c4cd`，已 push 到 `origin/main`）与 `v1.1.0`（`71940f4`）；**v1.2.0 / v1.3.0 尚未打 tag，且 v1.1.0 之后共 8 个提交都还在本地未 push**，别把基线列当成已发布版本。
 > C2 的 UART 握手 `#ok v1 tank` 里的 `v1` 是**链路协议版本**，不是本表的发版版本，不要跟着改。

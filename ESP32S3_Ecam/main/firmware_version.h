@@ -15,6 +15,13 @@
  *            UA + Referer + X-WECHAT-* 常到 700~1200 字节，超了被 httpd
  *            拒成 431，上位机表现为「点任何按钮都报错」。该上限是编译期
  *            Kconfig，改在 sdkconfig（2048，sdkconfig.defaults 同步兜底）。
+ *   v1.3.2 = 修「上位机点播放没反应」：音频解码任务原先只有设备屏幕的
+ *            「音乐」页才会启动（ui/page_music.c 调 app_audio_init），
+ *            从网页直接下发播放动作时命令队列还是 NULL，播放/暂停/切歌
+ *            一律返回 ESP_ERR_INVALID_STATE，而列表能正常显示。现在
+ *            h_music_ctl 先幂等地 app_audio_init()（任务已在就直接返回），
+ *            曲目数为 0 时补扫一次；播放类动作前若相机在跑则先停相机
+ *            （相机与音频抢内部 DMA RAM，与设备屏幕进音乐页的行为一致）。
  *
  * 改版本号时必须同步四处：
  *   1) 本文件
@@ -27,5 +34,5 @@
  * ==========================================================================*/
 #pragma once
 
-#define FW_VERSION      "v1.3.1"
+#define FW_VERSION      "v1.3.2"
 #define FW_BUILD_STAMP  __DATE__ " " __TIME__

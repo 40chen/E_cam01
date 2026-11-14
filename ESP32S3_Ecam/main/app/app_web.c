@@ -536,6 +536,30 @@ static esp_err_t h_music_ctl(httpd_req_t *req)
     }
     const int value = q_int(req, "value", 0);
 
+    /* 音频解码任务平时由设备屏幕的「音乐」页启动（ui/page_music.c 里
+     * 调 app_audio_init()）。上位机直接从网页下发播放动作时它还没起来，
+     * 命令队列 s_cmd_q 是 NULL，所有播放类动作都会返回
+     * ESP_ERR_INVALID_STATE —— 上位机表现就是「列表能看到，点播放没反应」。
+     * 后面那句 ui_focus(UI_PAGE_MUSIC) 切屏是异步的（页面由 LVGL 任务
+     * 重建），救不了这一次调用。app_audio_init() 是幂等的（任务已在就直接
+     * 返回），这里补一次即可。 */
+    if (app_audio_init() != ESP_OK) {
+        return send_err(req, 500, "audio init failed");
+    }
+    if (app_audio_track_count() <= 0) {
+        app_audio_scan(NULL);        /* 上位机没先拉过列表时曲目数还是 0 */
+    }
+
+    /* 相机与音频抢内部 DMA RAM（固件既定互斥）：设备屏幕进音乐页时也是
+     * 先停相机，这里保持一致，否则解码多半因 DMA 不足起不来。
+     * 上位机之后重新取景时，/api/frame.jpg 的 ensure_camera() 会自动拉回来。 */
+    const bool starts_audio = (strcmp(action, "play") == 0 ||
+                               strcmp(action, "toggle") == 0 ||
+                               strcmp(action, "resume") == 0);
+    if (starts_audio && app_camera_is_running()) {
+        app_camera_stop();
+    }
+
     esp_err_t err = ESP_OK;
     if (strcmp(action, "play") == 0) {
         err = app_audio_play_index(value);
