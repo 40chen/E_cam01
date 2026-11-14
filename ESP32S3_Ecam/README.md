@@ -112,6 +112,34 @@ CONFIG_ESPTOOLPY_FLASHFREQ_40M=y
 
 所有配置都在触摸屏上填、存 NVS，没有任何编译期配置。
 
+### ⚠️ 构建目录必须放在 OneDrive 之外（2026-11-14 记）
+
+本仓库在 `O:\OneDrive\...`（同步盘）下，**ESP-IDF 的构建目录不要放在这里**：
+
+```bash
+# 正确：构建目录指到非同步盘
+idf.py -B C:\Espressif\build\E_cam01\idf51 build
+```
+
+VS Code 里在 `.vscode/settings.json` 固定同一个位置：
+
+```json
+"idf.buildPath": "C:\\Espressif\\build\\E_cam01\\idf51"
+```
+
+**症状（两种，同一个根因）**：
+
+- 编译到一半**卡死不动**：`ninja` 进程 CPU 时间停在 10 秒左右不再增长，
+  `.o` 文件数量从上千掉到 0，`.ninja_log` 不再增长。OneDrive 同步时锁住 /
+  替换这批频繁改写的中间文件，ninja 就在等 I/O。
+- VS Code 点 Build 报 `Directory '...' doesn't seem to be a CMake build directory.
+  Refusing to automatically delete files in this directory`：扩展的 `set-target`
+  会先跑 `fullclean`，而 `fullclean` 只看 `build/CMakeCache.txt` 在不在
+  （`tools/idf_py_actions/core_ext.py`）。configure 还没写完这个文件时就触发
+  `fullclean`，必然报这句。**这不是代码问题，也不用改代码。**
+
+`O:` 盘只放源码与配置（`sdkconfig` 等）没问题，那些文件改动频率低。
+
 ## 主菜单
 
 3x2 六张卡：
