@@ -279,7 +279,10 @@ lv_obj_t *page_mod_led_create(lv_obj_t *parent)
         hsv.h = 160;                    /* 和 app_led2812 的默认色对上 */
         lv_colorwheel_set_hsv(s_wheel, hsv);
     }
-    lv_obj_align(s_wheel, LV_ALIGN_LEFT_MID, 0, 0);
+    /* 往中间让一点，别贴着卡片左边（原来 offset=0 视觉太靠左）。
+     * 卡片内宽 288，色轮 94：右移 40 后占 x∈[40,134]，右边亮度滑条在
+     * [228,248]，中间还空 94px，不会挤到一起。 */
+    lv_obj_align(s_wheel, LV_ALIGN_LEFT_MID, 40, 0);
     lv_obj_add_event_cb(s_wheel, wheel_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
     s_bright = lv_slider_create(s_panel_manual);

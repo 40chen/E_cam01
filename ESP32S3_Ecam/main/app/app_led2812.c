@@ -13,6 +13,10 @@
  * 周期 13 tick = 1.3µs，全在容差内。**复位靠帧与帧之间的空闲低电平**
  * （>50µs），RMT 空闲电平默认就是 0，两帧之间隔着三十多毫秒，够得不能再够。
  *
+ * **线序是 GRB，不是 RGB**：WS2812B 每颗灯收到 24bit 的顺序是 G→R→B（各 8bit，
+ * MSB 在前）。内部渲染一律按 RGB 语义算（hsv2rgb、限流都好读），只有写发送缓冲
+ * 这一步由 rgb_put() 换成 GRB。2026-11-19 实测红绿反向就是这里发成了 RGB。
+ *
  * 一次刷新 = 64 颗 x 24bit = 1536 个 RMT 符号，远超一颗通道 48 字的 RMT 内存。
  * 这不是问题：新 RMT 驱动的非 DMA 路径是**乒乓补齐**的（rmt_tx.c 把内存劈成
  * 两半，靠 TX_THRESH 中断续灌），所以一次 rmt_transmit 把整帧丢进去就行，
@@ -123,26 +127,27 @@ static uint32_t s_band_rate;                 /* 频段表是按哪个采样率�
  *=========================================================================*/
 static esp_err_t strip_init(void)
 {
-    /* 内存块从大到小退着试。太大的请求拿不到连续块时 rmt_new_tx_channel
-     * 会失败，而"用多少 RMT 内存"只影响中断频率，不影响能不能发 */
-    esp_err_t err = ESP_FAIL;
-    for (size_t mb = LED_MEM_BLOCK_MAX; mb >= LED_MEM_BLOCK_MIN; mb -= LED_MEM_BLOCK_STEP) {
-        const rmt_tx_channel_config_t cfg = {
-            .gpio_num    = APP_MODULE_GPIO_A,
-            .clk_src     = RMT_CLK_SRC_DEFAULT,
-            .resolution_hz = LED_RMT_RES_HZ,
-            .mem_block_symbols = mb,
-            .trans_queue_depth = 4,
-            .flags = { .invert_out = false, .with_dma = false },
-        };
-        err = rmt_new_tx_channel(&cfg, &s_chan);
-        if (err == ESP_OK) {
-            ESP_LOGI(TAG, "RMT 内存块 %u 字", (unsigned)mb);
-            break;
-        }
-    }
+    /*
+     * **DMA 一次发完整帧，不用非 DMA 的乒乓续灌**。原来走普通路径时，
+     * 一帧 1536 符号要被 TX_THRESH 中断续 ~16 次（半场 96 符号 ≈ 125µs）；
+     * core 1 上 httpd 编 JPEG、LVGL 重绘会把 RMT 中断压住，半场发完没数据
+     * 续就输出空闲低电平——那正是 WS2812 的复位条件，后半段灯珠当成新帧
+     * 从头收，静态氛围灯看着就频闪（2026-11-19 实测）。
+     * DMA 模式把这个字段当 DMA buffer 大小（见 rmt_tx.h 注释），给足整帧
+     * 符号数，一次 transmit 交给 GDMA 连续输出，不再依赖中断续灌。
+     */
+    const rmt_tx_channel_config_t cfg = {
+        .gpio_num    = APP_MODULE_GPIO_A,
+        .clk_src     = RMT_CLK_SRC_DEFAULT,
+        .resolution_hz = LED_RMT_RES_HZ,
+        .mem_block_symbols = APP_LED_COUNT * 24,   /* 整帧 1536 符号一次装下 */
+        .trans_queue_depth = 4,
+        .intr_priority = 2,
+        .flags = { .invert_out = false, .with_dma = true },
+    };
+    esp_err_t err = rmt_new_tx_channel(&cfg, &s_chan);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "建 RMT 通道失败: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "建 RMT 通道(DMA)失败: %s", esp_err_to_name(err));
         return err;
     }
 
@@ -201,6 +206,17 @@ static esp_err_t strip_send(const uint8_t *rgb, size_t count)
 /*===========================================================================
  * 颜色
  *=========================================================================*/
+/*
+ * 写一颗灯到发送缓冲。内部一律按 RGB 语义（hsv2rgb、限流都是这个顺序），
+ * 只有落进 WS2812 的发送缓冲时换成 GRB 线序——单点收口，三个 render 都走它。
+ */
+static inline void rgb_put(uint8_t *dst, uint8_t r, uint8_t g, uint8_t b)
+{
+    dst[0] = g;     /* WS2812B：G 先 */
+    dst[1] = r;
+    dst[2] = b;
+}
+
 static void gamma_init(void)
 {
     /* 不做 gamma 的话滑条低半段像坏的、色相过渡也难看。这是 FastLED 那种
@@ -457,9 +473,7 @@ static void render_manual(uint8_t *rgb)
     uint8_t r, g, b;
     hsv2rgb(s_hue, s_sat, 255, &r, &g, &b);
     for (int i = 0; i < APP_LED_COUNT; i++) {
-        rgb[i * 3 + 0] = r;
-        rgb[i * 3 + 1] = g;
-        rgb[i * 3 + 2] = b;
+        rgb_put(&rgb[i * 3], r, g, b);
     }
 }
 
@@ -474,9 +488,7 @@ static void render_spectrum(uint8_t *rgb)
             uint8_t r, g, b;
             hsv2rgb((uint8_t)(160 - level * 22), 255, 255, &r, &g, &b);
             const int idx = xy_to_index(c, row);
-            rgb[idx * 3 + 0] = r;
-            rgb[idx * 3 + 1] = g;
-            rgb[idx * 3 + 2] = b;
+            rgb_put(&rgb[idx * 3], r, g, b);
         }
     }
 }
@@ -487,9 +499,7 @@ static void render_test(uint8_t *rgb)
     uint8_t r, g, b;
     hsv2rgb(s_hue, s_sat, 255, &r, &g, &b);
     const int offset = s_test_position * 3;
-    rgb[offset + 0] = r;
-    rgb[offset + 1] = g;
-    rgb[offset + 2] = b;
+    rgb_put(&rgb[offset], r, g, b);
 }
 
 /* 亮度 → gamma → 限流 → 发出去。三个效果的收尾都一样，统一在这里 */

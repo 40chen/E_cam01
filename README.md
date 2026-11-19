@@ -1,6 +1,6 @@
 # E_cam 智能相机与控制终端
 
-> **当前仓库版本 v1.3.2**（2026-11-14）。版本常量在 `ESP32S3_Ecam/main/firmware_version.h` 与 `ESP32C2_tank/src/firmware_version.h`（两份必须一致），S3 的 `/api/status` 与 C2 的 `/status` 都会上报；变更内容见文末「版本记录」。小程序 `R_rcbot_app` 是另一条独立版本线。
+> **当前仓库版本 v1.3.3**（2026-11-19）。版本常量在 `ESP32S3_Ecam/main/firmware_version.h` 与 `ESP32C2_tank/src/firmware_version.h`（两份必须一致），S3 的 `/api/status` 与 C2 的 `/status` 都会上报；变更内容见文末「版本记录」。小程序 `R_rcbot_app` 是另一条独立版本线。
 
 基于 ESP32-S3 的智能相机与控制终端项目，包含相机、音乐播放、TF 卡管理、外接 ESP32-C2 履带车控制，以及用于 API 用量和电脑硬件状态监控的 Windows 上位机。
 
@@ -94,6 +94,8 @@ python Ecam_Status_Display.py
 | **v1.3.1** | 2026-11-13 | `8a7ea8a`（+ 文档补记） | **修 HTTP 431「header fields are too long」**。上位机（微信小程序）点任何按钮都报这个错：ESP-IDF httpd 的请求头上限 `CONFIG_HTTPD_MAX_REQ_HDR_LEN` 默认只有 **512 字节**，而小程序请求头（User-Agent / Referer / X-WECHAT-*）常到 700~1200 字节，超了 httpd 直接回 431 并断开，业务接口一个都进不去。IDF 5.x 里这个上限是**编译期 Kconfig**，不是 `httpd_config_t` 的运行期字段，所以改在 `sdkconfig` 的 `CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048`（`sdkconfig.defaults` 同步兜底，7 个 socket × 2KB ≈ 14KB 堆，S3 上可忽略）。**该配置已于 `12f5964` 一并固化提交**——本仓库把 `sdkconfig` 纳入版本管理，此前 2048 只存在于工作区，checkout 后会退回 512、手机端 431 立刻复现。C2 侧代码未变，仅跟随版本线抬号 |
 
 | **v1.3.2** | 2026-11-14 | `f4f42a2`（+ 文档补记） | **修「上位机点播放没反应」**。症状：小程序音乐标签里曲目列表能正常列出（`GET /api/music` 现场扫 TF 卡），但点播放/暂停/上一首/下一首一律没反应，接口回 `{"ok":false,"error":"ESP_ERR_INVALID_STATE"}`。根因：音频解码任务**只有设备屏幕的「音乐」页才会启动**（`ui/page_music.c` 里调 `app_audio_init()`），上位机直接从网页下发播放动作时命令队列 `s_cmd_q` 还是 NULL，`send_cmd()` 只能回 `ESP_ERR_INVALID_STATE`；后面那句 `ui_focus(UI_PAGE_MUSIC)` 切屏是异步的（页面由 LVGL 任务重建），救不了这一次调用。修法：`h_music_ctl` 先幂等地 `app_audio_init()`（任务已在就直接返回），曲目数为 0 时补扫一次；播放类动作前若相机在跑则先停相机（相机与音频抢内部 DMA RAM，与设备屏幕进音乐页的行为一致，之后上位机再取景时 `/api/frame.jpg` 的 `ensure_camera()` 会自动拉回来）。实测：play / next / prev / volume / seek / toggle 全部正常，position 与 duration 正常推进。C2 侧代码未变，仅跟随版本线抬号 |
+
+| **v1.3.3** | 2026-11-19 | 待提交 | **修 WS2812 氛围灯两个实测问题 + 色环位置**。① **红绿反向**：WS2812B 的线序是 **GRB 不是 RGB**，`app_led2812.c` 原来三个 `render_*` 直接按 R/G/B 写发送缓冲，于是红色的值进了绿的通道。现在统一走新增的 `rgb_put()` 单点换成 GRB（内部仍按 RGB 语义算 hsv2rgb 与整帧限流，只落地时换序），三个 render 全覆盖。② **手动氛围灯频闪**：RMT 原来走非 DMA 乒乓续灌，`mem_block_symbols` 192 字 = 半场 96 符号 ≈ 125µs，一帧 1536 符号要被 TX_THRESH 中断续 ~16 次；core 1 上 httpd 编 JPEG（几百 ms）、LVGL 重绘会压住中断，半场发完没数据续就输出空闲低电平——那正是 WS2812 的复位条件，后半段灯珠把剩下的字节当新一帧从头收，静态纯色灯看着就频闪。改为 RMT **DMA 模式**（`with_dma=true`，`mem_block_symbols`=整帧 1536 符号，`intr_priority=2`），一次 transmit 交给 GDMA 连续输出，不再依赖中断续灌；`rmt_tx_wait_all_done` 同步等完成，栈缓冲安全。③ 手动面板色轮从贴卡片左边右移 40px（内容区 304、内边距 8，右移到 x∈[40,134]，与右侧亮度滑条 [228,248] 不挤）。ESP-IDF 5.1.7 编译通过，未烧录（暂由用户自行验证）。C2 侧代码未变，仅跟随版本线抬号 |
 
 > 「基线」列写的是该版本对应的提交（v1.1.0 一行另列出构成它的三个功能提交）。tag 已补齐 `v1.0.0`（`ad2c4cd`）/ `v1.1.0`（`71940f4`）/ `v1.2.0`（`4484187`）/ `v1.3.0`（`4765e40`）/ `v1.3.1`（`8a7ea8a`）/ `v1.3.2`（`f4f42a2`），并与全部提交一并推到 `origin/main`（2026-11-16）。
 > C2 的 UART 握手 `#ok v1 tank` 里的 `v1` 是**链路协议版本**，不是本表的发版版本，不要跟着改。
