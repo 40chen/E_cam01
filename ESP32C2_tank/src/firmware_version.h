@@ -28,12 +28,14 @@
  *            软件 RSA + TLS 缓冲放 PSRAM；新增 GET /api/mailtest 诊断接口。
  *            C2 侧代码未变，仅跟随版本线抬号
  *
+ *   v1.3.6 = S3 侧修黑胶大图界面音质差（旋转定时器 60→140ms，减少 LVGL
+ *            重绘对 core 1 音频任务的抢占）；C2 侧代码未变，仅跟随抬号
  * 注意：UART 握手的 `#ok v1 tank` 里的 v1 是**链路协议版本**，不是固件发版
  * 版本，改 FW_VERSION 时不要动它，否则会破坏 Ecam 侧的兼容判断。
  * ==========================================================================*/
 #pragma once
 
-#define FW_VERSION      "v1.3.5"
+#define FW_VERSION      "v1.3.6"
 /* /status 探针为保持短小只报 FW_VERSION；FW_BUILD_STAMP 与 S3 侧对称保留，
  * 供日志或后续扩展使用，改版本时两份头文件仍须逐字一致。 */
 #define FW_BUILD_STAMP  __DATE__ " " __TIME__

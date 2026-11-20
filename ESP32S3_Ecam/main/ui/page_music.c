@@ -61,8 +61,19 @@ static void maybe_stop_audio(void)
 }
 
 #define UI_REFRESH_MS   200         /* 进度/歌词刷新周期 */
-#define DISC_STEP_MS    60          /* 黑胶旋转周期 */
-#define DISC_STEP_DEG   4           /* 每拍转多少度：60ms × 4° ≈ 5.4 秒一圈 */
+/*
+ * 黑胶旋转周期：60ms → 140ms（约 7fps），每拍角度 4° → 9°，
+ * 保持线速度接近（原 4/60≈0.067°/ms，现 9/140≈0.064°/ms，转一圈仍约 5.4 秒）。
+ *
+ * 为什么放慢：旋转靠 lv_arc_set_rotation() 触发整块重绘，而 LVGL 任务优先级 6
+ * 跑在 core 1，音频解码任务优先级 4 也钉在 core 1 —— 60ms 一拍时 LVGL 频繁
+ * 抢占音频，I2S DMA 喂不及时，听感上就是「列表界面音质好、进黑胶界面音质差」。
+ * 这跟 README「相机和音乐只能跑一个」是同一类 core 1 资源竞争。
+ * 降到 140ms 后重绘次数减少一半以上，旋转仍看得出在转（7fps 足够表达转台），
+ * 触摸手感不受影响（没动 LVGL 任务优先级）。
+ */
+#define DISC_STEP_MS    140         /* 黑胶旋转周期（原 60ms，抢占音频太狠） */
+#define DISC_STEP_DEG   9           /* 每拍转多少度：140ms × 9° ≈ 5.4 秒一圈 */
 
 #define NOW_BAR_H       46          /* 底部"正在播放"条 */
 #define BIG_CTRL_H      44          /* 大图模式的控制行 */
