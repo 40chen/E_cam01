@@ -249,14 +249,19 @@ static esp_err_t h_status(httpd_req_t *req)
 
     int index = app_audio_current_index();
     int count = app_audio_track_count();
-    const char *name = (count > 0 && index >= 0 && index < count) ? app_audio_track_name(index) : "";
+    /* 曲目名拷出来再用：app_audio_scan() 可能在别的任务里重写这张表 */
+    char name_buf[APP_AUDIO_NAME_LEN];
+    name_buf[0] = '\0';
+    if (count > 0 && index >= 0 && index < count) {
+        app_audio_track_name_copy(index, name_buf, sizeof(name_buf));
+    }
     int volume = 0;
     app_audio_get_volume(&volume);
 
     cJSON *music = cJSON_AddObjectToObject(root, "music");
     cJSON_AddNumberToObject(music, "state", (int)app_audio_state());
     cJSON_AddNumberToObject(music, "index", index);
-    cJSON_AddStringToObject(music, "name", name ? name : "");
+    cJSON_AddStringToObject(music, "name", name_buf);
     cJSON_AddNumberToObject(music, "position", (double)app_audio_position_ms());
     cJSON_AddNumberToObject(music, "duration", (double)app_audio_duration_ms());
     cJSON_AddNumberToObject(music, "count", count);
@@ -506,17 +511,24 @@ static esp_err_t music_dump(httpd_req_t *req, bool refresh)
     cJSON_AddBoolToObject(root, "ok", true);
     cJSON_AddNumberToObject(root, "count", count);
     cJSON *arr = cJSON_AddArrayToObject(root, "tracks");
+    /* 每条名字都拷进局部缓冲再写进 JSON：曲目表随时可能被
+     * app_audio_scan() 重写，直接用 app_audio_track_name() 的返回值
+     * 可能拿到半写的字符串。 */
+    char name_buf[APP_AUDIO_NAME_LEN];
     for (int i = 0; i < count; i++) {
         cJSON *t = cJSON_CreateObject();
         cJSON_AddNumberToObject(t, "index", i);
-        const char *nm = app_audio_track_name(i);
-        cJSON_AddStringToObject(t, "name", nm ? nm : "");
+        app_audio_track_name_copy(i, name_buf, sizeof(name_buf));
+        cJSON_AddStringToObject(t, "name", name_buf);
         cJSON_AddItemToArray(arr, t);
     }
     cJSON_AddNumberToObject(root, "state", (int)app_audio_state());
     cJSON_AddNumberToObject(root, "index", index);
-    const char *name = (count > 0 && index >= 0 && index < count) ? app_audio_track_name(index) : "";
-    cJSON_AddStringToObject(root, "name", name ? name : "");
+    name_buf[0] = '\0';
+    if (count > 0 && index >= 0 && index < count) {
+        app_audio_track_name_copy(index, name_buf, sizeof(name_buf));
+    }
+    cJSON_AddStringToObject(root, "name", name_buf);
     cJSON_AddNumberToObject(root, "position", (double)app_audio_position_ms());
     cJSON_AddNumberToObject(root, "duration", (double)app_audio_duration_ms());
     cJSON_AddNumberToObject(root, "volume", volume);

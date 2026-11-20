@@ -143,10 +143,12 @@ static void player_refresh(void)
         return;
     }
     const int idx = app_audio_current_index();
-    const char *name = (idx >= 0) ? app_audio_track_name(idx) : NULL;
-    if (name == NULL) {
-        name = "No music";
+    /* 名字拷出来用：曲目表可能被 app_audio_scan() 重写 */
+    char name_buf[APP_AUDIO_NAME_LEN] = "";
+    if (idx >= 0) {
+        app_audio_track_name_copy(idx, name_buf, sizeof(name_buf));
     }
+    const char *name = (name_buf[0] != '\0') ? name_buf : "No music";
     /* 歌名可能是中文，必须显式换到带汉字的字体（见 ui_theme.h） */
     lv_obj_set_style_text_font(s_track_label, UI_FONT_CJK, 0);
     lv_label_set_text(s_track_label, name);

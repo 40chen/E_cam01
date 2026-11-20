@@ -103,6 +103,34 @@ static void                *s_pcm_user;
 static char s_names[APP_AUDIO_MAX_TRACKS][APP_AUDIO_NAME_LEN];
 static int  s_track_count;
 
+/*
+ * 曲目表的互斥锁。
+ *
+ * s_names / s_track_count 现在有两类访问者，而且**分属不同任务**：
+ *   - 写：app_audio_scan()，跑在 httpd 任务里（上位机 GET /api/music?refresh=1
+ *     会现场扫 TF 卡），也可能跑在 UI 任务里（设备屏幕的音乐页）；
+ *   - 读：play_file() 拼文件路径、app_audio_track_name() 给界面/上位机报名字，
+ *     跑在音频解码任务（core 1）。
+ *
+ * 以前没有锁：上位机在播放中点一次"刷新列表"，扫卡会把 s_names 整张重写，
+ * 而音频任务可能正好在读 s_names[index] 拼路径 —— 读到半写的字符串会拼出
+ * 错路径（.mp3 结尾被截掉之类），表现为"切歌失败"或"某首播不出来"。
+ * 这里加锁把「重扫」和「读表」互斥掉。
+ *
+ * 用互斥量而不是二值信号量：app_audio_track_name() 会被 httpd 连续调用多次
+ * （music_dump 里逐条取名），互斥量允许同任务重复加锁，更贴这种用法。
+ */
+static SemaphoreHandle_t s_names_mutex;
+
+/* 取名字时用：调用方必须已持有 s_names_mutex */
+static const char *track_name_locked(int index)
+{
+    if (index < 0 || index >= s_track_count) {
+        return "";
+    }
+    return s_names[index];
+}
+
 static volatile int               s_index = -1;
 static volatile app_audio_state_t s_state = APP_AUDIO_IDLE;
 static volatile uint32_t          s_pos_ms;
@@ -163,7 +191,13 @@ int app_audio_scan(const char *dir)
     scan_ctx_t ctx = { .count = 0 };
 
     if (!app_storage_ready()) {
+        if (s_names_mutex != NULL) {
+            xSemaphoreTake(s_names_mutex, portMAX_DELAY);
+        }
         s_track_count = 0;
+        if (s_names_mutex != NULL) {
+            xSemaphoreGive(s_names_mutex);
+        }
         ESP_LOGW(TAG, "TF 卡不可用，播放列表清空");
         return 0;
     }
@@ -175,18 +209,34 @@ int app_audio_scan(const char *dir)
         ctx.count = 0;
     }
 
-    /* 文件名升序。卡里的曲子多半带 "01_" 这样的序号前缀，按名字排就是专辑顺序 */
+    /* 文件名升序。卡里的曲子多半带 "01_" 这样的序号前缀，按名字排就是专辑顺序。
+     *
+     * 排序与写回都在锁里做：排序会就地搬动 s_names 的内容，必须与读取方
+     * 互斥，否则读到的可能是半搬完的表。 */
+    if (s_names_mutex != NULL) {
+        xSemaphoreTake(s_names_mutex, portMAX_DELAY);
+    }
     qsort(s_names, ctx.count, APP_AUDIO_NAME_LEN,
           (int (*)(const void *, const void *))strcasecmp);
-
     s_track_count = ctx.count;
+    if (s_names_mutex != NULL) {
+        xSemaphoreGive(s_names_mutex);
+    }
+
     ESP_LOGI(TAG, "播放列表：%s 下 %d 首", path, s_track_count);
     return s_track_count;
 }
 
 int app_audio_track_count(void)
 {
-    return s_track_count;
+    if (s_names_mutex != NULL) {
+        xSemaphoreTake(s_names_mutex, portMAX_DELAY);
+    }
+    const int n = s_track_count;
+    if (s_names_mutex != NULL) {
+        xSemaphoreGive(s_names_mutex);
+    }
+    return n;
 }
 
 const char *app_audio_track_name(int index)
@@ -195,6 +245,25 @@ const char *app_audio_track_name(int index)
         return "";
     }
     return s_names[index];
+}
+
+bool app_audio_track_name_copy(int index, char *buf, size_t len)
+{
+    if (buf == NULL || len == 0) {
+        return false;
+    }
+    buf[0] = '\0';
+    if (s_names_mutex != NULL) {
+        xSemaphoreTake(s_names_mutex, portMAX_DELAY);
+    }
+    const char *nm = track_name_locked(index);
+    if (nm != NULL && nm[0] != '\0') {
+        strlcpy(buf, nm, len);
+    }
+    if (s_names_mutex != NULL) {
+        xSemaphoreGive(s_names_mutex);
+    }
+    return (buf[0] != '\0');
 }
 
 /*---------------------------------------------------------------------------
@@ -458,7 +527,17 @@ static void stat_note_write(uint32_t write_us, int frames)
 static bool play_file(int index, int *next_out)
 {
     char path[sizeof(APP_MUSIC_DIR) + APP_AUDIO_NAME_LEN + 2];
-    snprintf(path, sizeof(path), "%s/%s", APP_MUSIC_DIR, s_names[index]);
+
+    /* 曲目名要先拷出来再用：app_audio_scan() 可能在别的任务里重写 s_names
+     * （上位机 GET /api/music?refresh=1 会现场扫 TF 卡），直接读 s_names[index]
+     * 拼路径有可能读到半写的字符串，拼出错的文件名。 */
+    char name_buf[APP_AUDIO_NAME_LEN];
+    if (!app_audio_track_name_copy(index, name_buf, sizeof(name_buf))) {
+        ESP_LOGE(TAG, "第 %d 首的名字取不到", index);
+        set_state(APP_AUDIO_ERROR);
+        return false;
+    }
+    snprintf(path, sizeof(path), "%s/%s", APP_MUSIC_DIR, name_buf);
 
     FILE *fp = fopen(path, "rb");
     if (fp == NULL) {
@@ -491,7 +570,7 @@ static bool play_file(int index, int *next_out)
     fseek(fp, (long)s_audio_start, SEEK_SET);
 
     ESP_LOGI(TAG, "[%d/%d] %s（%u 字节，ID3 偏移 %u）",
-             index + 1, s_track_count, s_names[index],
+             index + 1, app_audio_track_count(), name_buf,
              (unsigned)s_file_size, (unsigned)s_audio_start);
 
     /* 缓冲状态。read_ptr 之后是还没解码的数据 */
@@ -908,6 +987,18 @@ esp_err_t app_audio_init(void)
         vQueueDelete(s_cmd_q);
         s_cmd_q = NULL;
         return ESP_ERR_NO_MEM;
+    }
+    /* 曲目表的互斥锁。见 s_names_mutex 的注释。
+     *
+     * 它必须在扫描/读表之前就存在：app_audio_scan() 可能被 UI 任务
+     * （设备屏幕的音乐页）调用，而那条路径不一定先经过 app_audio_init()，
+     * 所以创建失败时不能直接返回错误 —— 下面的取名/扫表代码都做了
+     * "锁为 NULL 就跳过加锁"的兜底，功能降级但不崩。 */
+    if (s_names_mutex == NULL) {
+        s_names_mutex = xSemaphoreCreateMutex();
+        if (s_names_mutex == NULL) {
+            ESP_LOGW(TAG, "曲目表互斥锁创建失败，曲目表访问不加保护");
+        }
     }
     if (xTaskCreatePinnedToCore(audio_task, "app_audio", AUDIO_TASK_STACK, NULL,
                                 AUDIO_TASK_PRIO, &s_task, AUDIO_TASK_CORE) != pdPASS) {

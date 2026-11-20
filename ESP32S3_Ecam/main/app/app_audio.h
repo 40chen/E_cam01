@@ -73,7 +73,23 @@ void app_audio_set_pcm_cb(app_audio_pcm_cb_t cb, void *user);
 int app_audio_scan(const char *dir);
 
 int         app_audio_track_count(void);
+
+/*
+ * 取第 index 首的名字。
+ *
+ * **返回的是内部缓冲区指针，不要长期持有**：曲目表会被 app_audio_scan()
+ * 重写（上位机 GET /api/music?refresh=1 会现场扫 TF 卡），指针随时可能
+ * 指向被改写的内容。要跨一段时间使用（例如拼进路径后再用），请用下面的
+ * app_audio_track_name_copy()。
+ */
 const char *app_audio_track_name(int index);
+
+/*
+ * 把第 index 首的名字拷进调用方的缓冲区（buf 至少 len 字节）。
+ * 拷贝在锁内完成，拿到的是一份不会被并发改写的快照。
+ * 越界或空列表时 buf 被置为空串，返回 false。
+ */
+bool app_audio_track_name_copy(int index, char *buf, size_t len);
 
 /* 播放第 index 首（越界会被夹到范围内；列表为空返回 ESP_ERR_INVALID_STATE） */
 esp_err_t app_audio_play_index(int index);

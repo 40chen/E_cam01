@@ -234,7 +234,9 @@ static void build_list(lv_obj_t *parent)
 
     for (int i = 0; i < count; i++) {
         char name[APP_AUDIO_NAME_LEN];
-        display_name(name, sizeof(name), app_audio_track_name(i));
+        /* 名字先拷出来：曲目表可能被 app_audio_scan() 重写 */
+        app_audio_track_name_copy(i, name, sizeof(name));
+        display_name(name, sizeof(name), name);
 
         lv_obj_t *row = ui_list_row_create(parent, name, NULL, false);
         /*
@@ -419,7 +421,9 @@ static void delete_async(void *arg)
         }
         wanted++;
         char path[sizeof(APP_MUSIC_DIR) + APP_AUDIO_NAME_LEN + 2];
-        snprintf(path, sizeof(path), "%s/%s", APP_MUSIC_DIR, app_audio_track_name(i));
+        char nm[APP_AUDIO_NAME_LEN];
+        app_audio_track_name_copy(i, nm, sizeof(nm));
+        snprintf(path, sizeof(path), "%s/%s", APP_MUSIC_DIR, nm);
         if (remove(path) == 0) {
             removed++;
         } else {
@@ -560,7 +564,9 @@ static void mail_clicked_cb(lv_event_t *e)
             continue;
         }
         char path[sizeof(APP_MUSIC_DIR) + APP_AUDIO_NAME_LEN + 2];
-        snprintf(path, sizeof(path), "%s/%s", APP_MUSIC_DIR, app_audio_track_name(i));
+        char nm[APP_AUDIO_NAME_LEN];
+        app_audio_track_name_copy(i, nm, sizeof(nm));
+        snprintf(path, sizeof(path), "%s/%s", APP_MUSIC_DIR, nm);
         struct stat st;
         if (stat(path, &st) == 0) {
             total += (long)st.st_size;
@@ -594,7 +600,9 @@ static void mail_clicked_cb(lv_event_t *e)
             continue;
         }
         char path[sizeof(APP_MUSIC_DIR) + APP_AUDIO_NAME_LEN + 2];
-        snprintf(path, sizeof(path), "%s/%s", APP_MUSIC_DIR, app_audio_track_name(i));
+        char nm[APP_AUDIO_NAME_LEN];
+        app_audio_track_name_copy(i, nm, sizeof(nm));
+        snprintf(path, sizeof(path), "%s/%s", APP_MUSIC_DIR, nm);
         job->paths[job->count] = strdup(path);
         if (job->paths[job->count] == NULL) {
             break;
@@ -1133,7 +1141,8 @@ static void refresh_ui(void)
         }
         char name[APP_AUDIO_NAME_LEN] = "";
         if (index >= 0 && index < app_audio_track_count()) {
-            display_name(name, sizeof(name), app_audio_track_name(index));
+            app_audio_track_name_copy(index, name, sizeof(name));
+            display_name(name, sizeof(name), name);
             lv_label_set_text(s_now_name, name);
         } else {
             lv_label_set_text(s_now_name, "Tap a song to play");
