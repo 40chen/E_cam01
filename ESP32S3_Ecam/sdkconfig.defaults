@@ -79,11 +79,13 @@ CONFIG_TINYUSB_MSC_BUFSIZE=4096
 CONFIG_CAMERA_DMA_BUFFER_SIZE_MAX=16384
 # CONFIG_CAMERA_PSRAM_DMA is not set
 
-# HTTP 请求头缓冲区：Wi-Fi 上只有手机客户端（微信小程序），它的 UA / Referer /
-# X-WECHAT-* 头部常到 700~1200 字节，IDF 默认 512 会让 httpd 直接回
-# 431 "Header fields are too long"，上位机表现为「点任何按钮都报错」。
-# 2048 足够（7 socket × 2KB ≈ 14KB 堆）。仅重新生成 sdkconfig 时生效，
-# 已有 sdkconfig 需同步改 CONFIG_HTTPD_MAX_REQ_HDR_LEN。
+# HTTP request-header buffer. Over Wi-Fi the only client is a phone running a
+# WeChat mini program, whose UA / Referer / X-WECHAT-* headers routinely reach
+# 700~1200 bytes. IDF's default of 512 makes httpd answer
+# 431 "Header fields are too long", which the app shows as "every button fails".
+# 2048 is enough (7 sockets x 2KB ~ 14KB heap). Only takes effect when sdkconfig
+# is regenerated; an existing sdkconfig needs CONFIG_HTTPD_MAX_REQ_HDR_LEN
+# updated by hand.
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048
 
 # NOTE: a vendor class (CONFIG_TINYUSB_VENDOR_COUNT) was briefly enabled here for
