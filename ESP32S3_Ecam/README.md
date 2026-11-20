@@ -129,6 +129,18 @@ CONFIG_ESPTOOLPY_FLASHFREQ_40M=y
 后必须删掉 `CMakeCache.txt` 和 `CMakeFiles/3.30.2` 让 CMake 重新配置（已编译的
 `.o` / `.a` 保留，仍是增量编译）。只改 `.vscode` 配置不够。
 
+> ⚠️ **但只删这两个不够 —— 2026-11-20 踩过。** 这样搬过来之后，ninja 按**旧的
+> 时间戳**跳过了部分组件的重编（实测 `esp_app_desc.c.obj` 没重编），链接出的
+> bin 里**同时残留新旧两个版本串**（`strings ESP32S3_Ecam.bin | grep v1.3` 能看到
+> `v1.3.4-dirty` 和 `v1.3.3` 两条）。把这个不一致的固件烧进去，设备会
+> **卡在 `app_start: Starting scheduler` 之后、`app_main` 第一行日志之前**，
+> 表现为反复重启（`rst:0xc`）或者干脆不动 —— 很容易误判成"代码把设备搞挂了"。
+>
+> **搬目录后要 `rm -rf build` 全新构建**，别贪增量。
+> **排查口诀**：设备卡在启动阶段、连 `app_main` 那行日志都没出 →
+> 先怀疑固件产物不一致（`strings bin | grep 版本号` 看有没有多余版本串），
+> 再怀疑代码。
+
 **症状（两种，同一个根因）**：
 
 - 编译到一半**卡死不动**：`ninja` / `gcc` 进程在、但 CPU 归零，`.o` 长时间零产出，
