@@ -88,6 +88,26 @@ CONFIG_CAMERA_DMA_BUFFER_SIZE_MAX=16384
 # updated by hand.
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048
 
+# ---- mbedTLS: no hardware MPI, RSA runs in software ----
+# 2026-11-20: smtp.qq.com rotated its CA to "DigiCert Secure Site OV G5 TLS
+# CN RSA4096 SHA384 2022 CA1" -- a 4096-bit key. With CONFIG_MBEDTLS_HARDWARE_MPI
+# enabled the public-key verify step computes the wrong result and the handshake
+# dies with "PK verify failed FFFFBD70" (-0x4290), which the mail screen shows as
+# "Cannot reach server". SOC_RSA_MAX_BIT_LEN is 4096, so IDF does NOT fall back
+# to software for it, and MBEDTLS_LARGE_KEY_SOFTWARE_MPI only covers keys LARGER
+# than that -- useless here. Turning the hardware MPI off is the reliable fix.
+# Cost: RSA math gets slower (tens of ms); nothing on this board depends on it
+# being fast -- only the SMTP TLS handshake uses RSA here.
+# CONFIG_MBEDTLS_HARDWARE_MPI is not set
+
+# ---- mbedTLS: allocate TLS buffers from PSRAM ----
+# SMTP (app_mail.c) does a full TLS handshake with the 200-cert bundle. That
+# needs one large contiguous block, and by the time the UI/camera/audio are up
+# the internal heap is too fragmented for it -- the handshake then fails and the
+# screen only ever says "Cannot reach server". The device has 8MB of PSRAM
+# sitting idle; TLS never touches DMA, so PSRAM is safe here.
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+
 # NOTE: a vendor class (CONFIG_TINYUSB_VENDOR_COUNT) was briefly enabled here for
 # the "USB Display" mode (device as a PC monitor). That mode was removed on
 # 2026-09-26 because it needs a Windows IDD driver that would not start on the

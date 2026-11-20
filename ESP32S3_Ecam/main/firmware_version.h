@@ -53,6 +53,23 @@
  *            「相机和音乐只能跑一个」），在解码热路径里加逐采样滤波会加重
  *            这个竞争。底噪问题因此维持原状。）
  *
+ *   v1.3.5 = 修「设备发邮件一直报 Cannot reach server」，并加邮件诊断接口。
+ *            根因不是网络也不是内存：smtp.qq.com 的 CA 已轮换为
+ *            DigiCert Secure Site OV G5 TLS CN RSA4096（4096 位），而
+ *            CONFIG_MBEDTLS_HARDWARE_MPI=y 时 ESP32-S3 的硬件 MPI 对 4096
+ *            位公钥验签会算错 —— 日志特征是 `Certificate validated` 之后
+ *            紧接 `PK verify failed FFFFBD70`（-0x4290），mbedtls 握手报
+ *            -0x3000。S3 的 SOC_RSA_MAX_BIT_LEN=4096，所以 IDF 的
+ *            MBEDTLS_LARGE_KEY_SOFTWARE_MPI 既不默认开、也只管 >4096 的
+ *            密钥，救不了这个场景；只能关掉硬件 MPI 让 RSA 走软件实现
+ *            （慢几十毫秒，本板只有 SMTP 握手用 RSA，可忽略）。
+ *            同时把 TLS 缓冲改到 PSRAM（MBEDTLS_EXTERNAL_MEM_ALLOC），
+ *            避免 200 张证书的 bundle 在碎片化的内部堆上拿不到大块内存。
+ *            app_mail.c 的失败日志改为打印 mbedtls + esp_tls 双错误码；
+ *            app_web.c 新增 GET /api/mailtest（起任务发测试信、两次轮询
+ *            拿结果），不必接串口就能定位邮件故障。
+ *            C2 侧代码未变，仅跟随版本线抬号。
+ *
  * 改版本号时必须同步四处：
  *   1) 本文件
  *   2) ESP32C2_tank/src/firmware_version.h（同一仓库版本，两份必须一致）
@@ -64,5 +81,5 @@
  * ==========================================================================*/
 #pragma once
 
-#define FW_VERSION      "v1.3.4"
+#define FW_VERSION      "v1.3.5"
 #define FW_BUILD_STAMP  __DATE__ " " __TIME__

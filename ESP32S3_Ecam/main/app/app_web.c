@@ -69,6 +69,7 @@
 #include "app_audio.h"
 #include "app_camera.h"
 #include "app_led2812.h"
+#include "app_mail.h"
 #include "app_module.h"
 #include "app_settings.h"
 #include "app_storage.h"
@@ -792,6 +793,76 @@ static void web_idle_task(void *arg)
  * 启动
  *-------------------------------------------------------------------------*/
 
+/*
+ * GET /api/mailtest — 邮件诊断（2026-11-20 加）
+ *
+ * 为什么要有这个接口：设备上的邮件失败只给一句 "Cannot reach server"，
+ * 而真正的原因可能是 DNS、证书校验、内存不足三选一，光看屏幕分不出来，
+ * 串口日志又不一定抓得到。这里把 app_mail_send_test() 的结果和错误码
+ * 直接回给 HTTP，用浏览器/curl 就能看到。
+ *
+ * **必须另起任务**：TLS 握手要几 KB 栈，塞进 httpd 任务会把它顶爆，
+ * 而且整个对话要几秒，会堵住所有其它请求。所以这里只投一个任务，
+ * 轮询接口拿结果。
+ *
+ * 用法：
+ *   curl http://<ip>/api/mailtest        → {"state":"started"},
+ *   curl http://<ip>/api/mailtest        → {"state":"done","result":"...","code":N}
+ */
+static volatile int s_mailtest_state = 0;   /* 0=idle 1=running 2=done */
+static volatile int s_mailtest_code  = 0;
+
+static void mailtest_task(void *arg)
+{
+    (void)arg;
+    s_mailtest_code  = (int)app_mail_send_test();
+    s_mailtest_state = 2;
+    vTaskDelete(NULL);
+}
+
+static esp_err_t h_mailtest(httpd_req_t *req)
+{
+    cJSON *root = cJSON_CreateObject();
+
+    if (s_mailtest_state == 1) {
+        cJSON_AddBoolToObject(root, "ok", true);
+        cJSON_AddStringToObject(root, "state", "running");
+        return send_json(req, 200, root);
+    }
+
+    if (s_mailtest_state == 2) {
+        app_mail_result_t r = (app_mail_result_t)s_mailtest_code;
+        cJSON_AddBoolToObject(root, "ok", r == APP_MAIL_OK);
+        cJSON_AddStringToObject(root, "state", "done");
+        cJSON_AddStringToObject(root, "result", app_mail_result_str(r));
+        cJSON_AddNumberToObject(root, "code", (int)r);
+        cJSON_AddStringToObject(root, "host", app_settings_smtp_host());
+        s_mailtest_state = 0;               /* 允许再触发一次 */
+        return send_json(req, 200, root);
+    }
+
+    /* idle：配置检查先做掉，省得白起任务 */
+    cJSON_AddStringToObject(root, "host", app_settings_smtp_host());
+    const char *missing = app_mail_missing_field();
+    if (missing != NULL) {
+        cJSON_AddBoolToObject(root, "ok", false);
+        cJSON_AddStringToObject(root, "state", "not_configured");
+        cJSON_AddStringToObject(root, "missing", missing);
+        return send_json(req, 200, root);
+    }
+
+    s_mailtest_state = 1;
+    if (xTaskCreate(mailtest_task, "mailtest", 8192, NULL, 4, NULL) != pdPASS) {
+        s_mailtest_state = 0;
+        cJSON_AddBoolToObject(root, "ok", false);
+        cJSON_AddStringToObject(root, "state", "task_failed");
+        return send_json(req, 500, root);
+    }
+    cJSON_AddBoolToObject(root, "ok", true);
+    cJSON_AddStringToObject(root, "state", "started");
+    return send_json(req, 200, root);
+}
+
 static const httpd_uri_t ROUTES[] = {
     { .uri = "/api/status",  .method = HTTP_GET,  .handler = h_status },
     { .uri = "/api/frame.jpg", .method = HTTP_GET, .handler = h_frame },
@@ -806,6 +877,7 @@ static const httpd_uri_t ROUTES[] = {
     { .uri = "/api/module",  .method = HTTP_GET,  .handler = h_module_get },
     { .uri = "/api/module",  .method = HTTP_POST, .handler = h_module_set },
     { .uri = "/api/tank",    .method = HTTP_POST, .handler = h_tank_set },
+    { .uri = "/api/mailtest", .method = HTTP_GET,  .handler = h_mailtest },
 };
 
 esp_err_t app_web_start(void)

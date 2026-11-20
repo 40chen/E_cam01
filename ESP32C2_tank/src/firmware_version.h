@@ -23,13 +23,17 @@
  *            （曲目表 s_names 以前被 httpd 任务扫卡重写与音频任务读表拼路径
  *            并发无锁访问，现加互斥锁并新增取名字快照的接口）；C2 侧代码未变，
  *            仅跟随版本线抬号
+ *   v1.3.5 = S3 侧修「发邮件一直报 Cannot reach server」：smtp.qq.com 的 CA
+ *            轮换为 RSA-4096，ESP32-S3 硬件 MPI 验签算错，改关硬件 MPI 走
+ *            软件 RSA + TLS 缓冲放 PSRAM；新增 GET /api/mailtest 诊断接口。
+ *            C2 侧代码未变，仅跟随版本线抬号
  *
  * 注意：UART 握手的 `#ok v1 tank` 里的 v1 是**链路协议版本**，不是固件发版
  * 版本，改 FW_VERSION 时不要动它，否则会破坏 Ecam 侧的兼容判断。
  * ==========================================================================*/
 #pragma once
 
-#define FW_VERSION      "v1.3.4"
+#define FW_VERSION      "v1.3.5"
 /* /status 探针为保持短小只报 FW_VERSION；FW_BUILD_STAMP 与 S3 侧对称保留，
  * 供日志或后续扩展使用，改版本时两份头文件仍须逐字一致。 */
 #define FW_BUILD_STAMP  __DATE__ " " __TIME__

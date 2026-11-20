@@ -21,6 +21,7 @@
 #include "esp_crt_bundle.h"
 #include "esp_log.h"
 #include "esp_tls.h"
+#include "esp_tls_errors.h"     /* esp_tls_get_and_clear_last_error */
 #include "mbedtls/base64.h"
 
 #include "app_settings.h"
@@ -365,7 +366,24 @@ static app_mail_result_t mail_open(mail_session_t *s)
     ESP_LOGI(TAG, "connecting to %s:%d", s->host, SMTP_PORT_TLS);
     if (esp_tls_conn_new_sync(s->host, strlen(s->host), SMTP_PORT_TLS,
                               &cfg, s->tls) != 1) {
-        ESP_LOGE(TAG, "TLS connect failed");
+        /* 原来只打一句笼统的 "TLS connect failed"，看不出是 DNS、证书还是
+         * 内存不足 —— 三者最终都落到 Cannot reach server。这里把 esp-tls 的
+         * 传输层错误码和 mbedtls 的栈错误码一起打出来，能直接分辨：
+         *   0x2700 级（X509_...）  证书校验失败，多半是时间/根证书
+         *   0x7F00 级（SSL_ALLOC） 内存不足，减证书 bundle 或开外部内存
+         *   0x7780 / WANT_READ     握手超时或对端不给数据
+         *   esp_tls 自己 -0x7Fxx    DNS 解析失败 / 连接被拒
+         */
+        int tls_err = 0;
+        int tls_flags = 0;
+        esp_tls_error_handle_t err_h = NULL;
+        esp_tls_get_error_handle(s->tls, &err_h);
+        int mbed_err = (err_h != NULL)
+                     ? esp_tls_get_and_clear_last_error(err_h, &tls_err, &tls_flags)
+                     : 0;
+        ESP_LOGE(TAG, "TLS connect failed: mbedtls=0x%x (-%d) esp_tls=0x%x flags=0x%x",
+                 (unsigned)mbed_err, (mbed_err < 0) ? -mbed_err : mbed_err,
+                 (unsigned)tls_err, (unsigned)tls_flags);
         return APP_MAIL_ERR_CONNECT;
     }
     ESP_LOGI(TAG, "TLS established");

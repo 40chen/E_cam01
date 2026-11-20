@@ -1,6 +1,6 @@
 # E_cam 智能相机与控制终端
 
-> **当前仓库版本 v1.3.4**（2026-11-20）。版本常量在 `ESP32S3_Ecam/main/firmware_version.h` 与 `ESP32C2_tank/src/firmware_version.h`（两份必须一致），S3 的 `/api/status` 与 C2 的 `/status` 都会上报；变更内容见文末「版本记录」。小程序 `R_rcbot_app` 是另一条独立版本线。
+> **当前仓库版本 v1.3.5**（2026-11-20）。版本常量在 `ESP32S3_Ecam/main/firmware_version.h` 与 `ESP32C2_tank/src/firmware_version.h`（两份必须一致），S3 的 `/api/status` 与 C2 的 `/status` 都会上报；变更内容见文末「版本记录」。小程序 `R_rcbot_app` 是另一条独立版本线。
 
 基于 ESP32-S3 的智能相机与控制终端项目，包含相机、音乐播放、TF 卡管理、外接 ESP32-C2 履带车控制，以及用于 API 用量和电脑硬件状态监控的 Windows 上位机。
 
@@ -101,6 +101,8 @@ python Ecam_Status_Display.py
 
 | **v1.3.3** | 2026-11-19 | `6df5de1`（本地 tag `v1.3.3`，未 push） | **修 WS2812 氛围灯两个实测问题 + 色环位置**。① **红绿反向**：WS2812B 的线序是 **GRB 不是 RGB**，`app_led2812.c` 原来三个 `render_*` 直接按 R/G/B 写发送缓冲，于是红色的值进了绿的通道。现在统一走新增的 `rgb_put()` 单点换成 GRB（内部仍按 RGB 语义算 hsv2rgb 与整帧限流，只落地时换序），三个 render 全覆盖。② **手动氛围灯频闪**：RMT 原来走非 DMA 乒乓续灌，`mem_block_symbols` 192 字 = 半场 96 符号 ≈ 125µs，一帧 1536 符号要被 TX_THRESH 中断续 ~16 次；core 1 上 httpd 编 JPEG（几百 ms）、LVGL 重绘会压住中断，半场发完没数据续就输出空闲低电平——那正是 WS2812 的复位条件，后半段灯珠把剩下的字节当新一帧从头收，静态纯色灯看着就频闪。改为 RMT **DMA 模式**（`with_dma=true`，`mem_block_symbols`=整帧 1536 符号，`intr_priority=2`），一次 transmit 交给 GDMA 连续输出，不再依赖中断续灌；`rmt_tx_wait_all_done` 同步等完成，栈缓冲安全。③ 手动面板色轮从贴卡片左边右移 40px（内容区 304、内边距 8，右移到 x∈[40,134]，与右侧亮度滑条 [228,248] 不挤）。ESP-IDF 5.1.7 编译通过，未烧录（暂由用户自行验证）。C2 侧代码未变，仅跟随版本线抬号 |
 
-> 「基线」列写的是该版本对应的提交（v1.1.0 一行另列出构成它的三个功能提交）。tag 已补齐 `v1.0.0`（`ad2c4cd`）/ `v1.1.0`（`71940f4`）/ `v1.2.0`（`4484187`）/ `v1.3.0`（`4765e40`）/ `v1.3.1`（`8a7ea8a`）/ `v1.3.2`（`f4f42a2`），并与全部提交一并推到 `origin/main`（2026-11-16）。v1.3.3（`6df5de1`）/ v1.3.4（`6571d8e`）为本地 tag，**尚未 push**。
+| **v1.3.5** | 2026-11-20 | 本地提交（本版含邮件修复） | **修「设备发邮件一直报 Cannot reach server」+ 加邮件诊断接口**。根因不是网络或内存：`smtp.qq.com` 的 CA 已轮换成 **DigiCert Secure Site OV G5 TLS CN RSA4096**（4096 位），而 `CONFIG_MBEDTLS_HARDWARE_MPI=y` 时 ESP32-S3 硬件 MPI 对 4096 位公钥验签会算错 —— 日志特征是 `Certificate validated` 之后紧接 `PK verify failed FFFFBD70`（-0x4290），握手报 -0x3000。S3 的 `SOC_RSA_MAX_BIT_LEN=4096`，IDF 的 `MBEDTLS_LARGE_KEY_SOFTWARE_MPI` 既不默认开、也只管 >4096 的密钥，救不了这个场景；改为关掉硬件 MPI，让 RSA 走软件实现（慢几十毫秒，本板只有 SMTP 握手用 RSA）。同时把 TLS 缓冲改到 PSRAM（`MBEDTLS_EXTERNAL_MEM_ALLOC=y`），避免 200 张证书的 bundle 在碎片化内部堆上拿不到连续大块。新增 `GET /api/mailtest`（独立任务发测试信，两次轮询拿 `state/result/code`，不必接串口即可定位邮件故障）；`app_mail.c` 的失败日志补打 mbedtls + esp_tls 双错误码。实测：状态 / 音乐全套（play/next/pause/resume/volume/stop）/ 相册下载 / 拍照 / 取景 / 邮件发送全部通过，上位机六套件 166 用例全绿。C2 侧代码未变，仅跟随版本线抬号 |
+
+> 「基线」列写的是该版本对应的提交（v1.1.0 一行另列出构成它的三个功能提交）。tag 已补齐 `v1.0.0`（`ad2c4cd`）/ `v1.1.0`（`71940f4`）/ `v1.2.0`（`4484187`）/ `v1.3.0`（`4765e40`）/ `v1.3.1`（`8a7ea8a`）/ `v1.3.2`（`f4f42a2`），并与全部提交一并推到 `origin/main`（2026-11-16）。v1.3.3（`6df5de1`）/ v1.3.4（`6571d8e`）/ v1.3.5 为本地 tag，**尚未 push**。
 > C2 的 UART 握手 `#ok v1 tank` 里的 `v1` 是**链路协议版本**，不是本表的发版版本，不要跟着改。
 > 本版本线只覆盖本仓库。微信小程序 `R_rcbot_app` 与光剑仓库 `E_saber02` 各有独立版本线，版本号互不对齐；改串口行协议或 `/api/*` 契约时，仍按「两侧固件 + 各自 README + 小程序接口文档」同步的约定执行。
