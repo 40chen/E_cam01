@@ -352,97 +352,6 @@ static void mono_to_stereo(int16_t *pcm, int frames)
     }
 }
 
-/*===========================================================================
- * DC 阻断高通滤波（去底噪）
- *
- * 为什么需要：
- *   MP3 解码出来的 PCM 不保证没有直流分量（编码器残留、量化不对称、
- *   某些素材本身带偏置都会产生），直流经 DAC 与功放后会让喇叭膜片一直
- *   偏离中位——表现出来就是"底噪"和低频的"噗噗"声：音乐越安静，这层
- *   偏移越明显，而且它会占掉喇叭的动态余量。
- *
- *   ES8311 的 DAC 侧没有硬件高通（ADC 那侧才有，见 es8311_reg.h 的
- *   ADC_REG1B/1C），所以只能在软件里滤。
- *
- * 做法：一阶高通 y[n] = x[n] - x[n-1] + R·y[n-1]
- *   直流（DC = 0Hz）的增益正好是 0，被完全挡掉；截止频率 fc 处是 -3dB。
- *   R = 1 - 2π·fc/fs，fs 是当前采样率（每首歌可能不同，见 bsp_audio_set_fs）。
- *
- * 为什么截止取 20Hz：
- *   人耳的听阈低频约 20Hz，20Hz 以下听不见但能推动喇叭、耗功放。
- *   滤掉它既去掉了直流，又不损失任何可闻内容。取更高（如 100Hz）会
- *   让低频音色变薄，不划算。
- *
- * 为什么用定点：
- *   音频任务在 core 1、优先级 4，和 httpd 编 JPEG / 相机共用那颗核。
- *   ESP32-S3 虽然有 FPU，但 Helix 解码器本身就是定点解码，整条链路
- *   统一用整数运算省心也省电。这里是 Q15 定点：
- *     R_q15 = round((1 - 2π·fc/fs) · 32768)
- *     y = x - x_prev + (R_q15 · y_prev) >> 15
- *   系数每首歌开头按采样率重算一次（采样率在播放中不变）。
- *
- * 状态跨帧保持：滤波器的记忆（x_prev / y_prev）必须连着上一帧，
- *   每帧重置等于没滤波。切歌和 seek 时要重置——否则上一首的残留状态
- *   会在新歌开头造成一小段"啪"的冲击。
- *=========================================================================*/
-#define AUDIO_HPF_CUTOFF_HZ 20
-
-/* 每声道一份状态（立体声两路） */
-static struct {
-    int32_t x_prev;     /* 上一个输入采样 */
-    int32_t y_prev;     /* 上一个输出采样 */
-    int32_t r_q15;      /* 反馈系数 */
-} s_hpf[2];
-
-/* 按当前采样率重算系数并清空状态。切歌 / seek / 采样率变化时调用 */
-static void hpf_reset(uint32_t rate)
-{
-    if (rate == 0) {
-        rate = 16000;
-    }
-    /* R = 1 - 2π·fc/fs，夹到 [0,1] 防 fs 太小导致 R<0 */
-    double r = 1.0 - (2.0 * 3.14159265358979 * AUDIO_HPF_CUTOFF_HZ / (double)rate);
-    if (r < 0.0) {
-        r = 0.0;
-    } else if (r > 1.0) {
-        r = 1.0;
-    }
-    const int32_t r_q15 = (int32_t)(r * 32768.0 + 0.5);
-    for (int ch = 0; ch < 2; ch++) {
-        s_hpf[ch].x_prev = 0;
-        s_hpf[ch].y_prev = 0;
-        s_hpf[ch].r_q15   = r_q15;
-    }
-}
-
-/*
- * 对一帧交错立体声 PCM 做高通滤波（原地）。
- * frames 是**每声道**的帧数，pcm 长度 = frames * 2。
- */
-static void hpf_apply(int16_t *pcm, int frames)
-{
-    for (int i = 0; i < frames; i++) {
-        for (int ch = 0; ch < 2; ch++) {
-            const int32_t x = pcm[i * 2 + ch];
-            /* y = x - x_prev + (R * y_prev) >> 15
-             * 中间值 x - x_prev 最大 ±65535，再加 R*y_prev（Q15 定点下
-             * y_prev 被限制在 ±32767 内），64 位中间量足够安全 */
-            int32_t y = x - s_hpf[ch].x_prev
-                        + (int32_t)(((int64_t)s_hpf[ch].r_q15 * s_hpf[ch].y_prev) >> 15);
-            /* 输出夹回 int16（理论上不会越界，高通是稳定的，但滤波器
-             * 启动瞬间或大信号跳变时可能瞬时超一点，夹一下更稳） */
-            if (y > 32767) {
-                y = 32767;
-            } else if (y < -32768) {
-                y = -32768;
-            }
-            s_hpf[ch].x_prev = x;
-            s_hpf[ch].y_prev = y;
-            pcm[i * 2 + ch] = (int16_t)y;
-        }
-    }
-}
-
 /* 写 PCM。允许短写（I2S 缓冲满时 i2s_channel_write 会少写一部分），
  * 但一个字节都写不进去就报错返回，免得死循环 */
 static esp_err_t write_pcm(const int16_t *pcm, size_t bytes)
@@ -662,9 +571,6 @@ static bool play_file(int index, int *next_out)
             s_frames_done = (uint64_t)target * s_rate / 1000;
             s_pos_ms = target;
             seek_to = -1;
-            /* 高通滤波器的状态也要清：seek 落点前后的波形是不连续的，
-             * 带着旧状态会让新位置开头"啪"一下 */
-            hpf_reset(s_rate);
         }
 
         /* ---- 3. 补数据 ---- */
@@ -787,9 +693,6 @@ static bool play_file(int index, int *next_out)
                 goto done;
             }
 
-            /* 高通系数跟着采样率走，并清掉上一首残留的状态 */
-            hpf_reset(s_rate);
-
             /* 第一帧解出来了才算真的在放，这时候再通知界面：标题、时长、
              * 采样率都齐了，界面一次就能把这一屏填对 */
             set_state(APP_AUDIO_PLAYING);
@@ -803,18 +706,9 @@ static bool play_file(int index, int *next_out)
             bytes *= 2;
         }
         /*
-         * DC 阻断高通：去掉解码残留的直流偏移，避免它让喇叭膜片一直
-         * 偏离中位（听感上是一层底噪），也顺带滤掉 20Hz 以下的次声。
-         * 必须放在 mono_to_stereo **之后**——滤波器按立体声两路处理，
-         * 单声道还没铺开时声道数对不上。
-         */
-        hpf_apply(s_pcm, frames);
-        /*
          * 频谱灯的抽头：**送 I2S 之前**把这一帧原样让出去一份。
          * 挂在写之前而不是之后，是因为 write_pcm 会阻塞到 DMA 收下数据
          * （一首歌放完时更明显），挂后面的话灯会跟着声音一起卡。
-         *
-         * 抽的是滤波**之后**的信号：灯反映的是喇叭真正在放的东西。
          *
          * 回调必须立刻返回：app_led2812 那边只做一次拷贝进环形缓冲，
          * 真正的分析跑在它自己的任务里（见 app_led2812.c）。
