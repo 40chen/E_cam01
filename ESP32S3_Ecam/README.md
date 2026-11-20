@@ -115,31 +115,62 @@ CONFIG_ESPTOOLPY_FLASHFREQ_40M=y
 
 所有配置都在触摸屏上填、存 NVS，没有任何编译期配置。
 
-### ⚠️ 构建目录必须放在 OneDrive 之外（2026-11-14 记）
+### ⚠️ 构建目录与 OneDrive 同步（2026-11-20 修订）
 
-本仓库在 `O:\OneDrive\...`（同步盘）下，**ESP-IDF 的构建目录不要放在这里**：
-
-```bash
-# 正确：构建目录指到非同步盘
-idf.py -B C:\Espressif\build\E_cam01\idf51 build
-```
-
-VS Code 里在 `.vscode/settings.json` 固定同一个位置：
+本仓库在 `O:\OneDrive\...`（同步盘）下。构建目录现放**项目内** `ESP32S3_Ecam/build`，
+跟着工程走、便于管理：
 
 ```json
-"idf.buildPath": "C:\\Espressif\\build\\E_cam01\\idf51"
+// .vscode/settings.json
+"idf.buildPath": "${workspaceFolder}\\build"
 ```
+
+**迁移时的坑**：`CMakeCache.txt` 与 `CMakeFiles/` 里写的是**绝对路径**，从别处搬过来
+后必须删掉 `CMakeCache.txt` 和 `CMakeFiles/3.30.2` 让 CMake 重新配置（已编译的
+`.o` / `.a` 保留，仍是增量编译）。只改 `.vscode` 配置不够。
 
 **症状（两种，同一个根因）**：
 
-- 编译到一半**卡死不动**：`ninja` 进程 CPU 时间停在 10 秒左右不再增长，
-  `.o` 文件数量从上千掉到 0，`.ninja_log` 不再增长。OneDrive 同步时锁住 /
-  替换这批频繁改写的中间文件，ninja 就在等 I/O。
+- 编译到一半**卡死不动**：`ninja` / `gcc` 进程在、但 CPU 归零，`.o` 长时间零产出，
+  `.ninja_log` 不再增长。OneDrive 同步时锁住 / 替换这批频繁改写的中间文件，
+  编译就在等 I/O。（2026-11-20 实测：卡了 **9 分 40 秒**零文件产出。）
 - VS Code 点 Build 报 `Directory '...' doesn't seem to be a CMake build directory.
   Refusing to automatically delete files in this directory`：扩展的 `set-target`
   会先跑 `fullclean`，而 `fullclean` 只看 `build/CMakeCache.txt` 在不在
   （`tools/idf_py_actions/core_ext.py`）。configure 还没写完这个文件时就触发
   `fullclean`，必然报这句。**这不是代码问题，也不用改代码。**
+
+**根治办法：把 build 目录的文件实体化到本地**。OneDrive 会给同步盘里的文件打
+`IO_REPARSE_TAG_CLOUD`（`0x9000601a`）在线占位标记，同步服务要逐个上传，而编译
+同时在写这些文件，两者互相争抢。把它变成本地实体文件即可：
+
+```powershell
+# Copy → Delete → Move 回原名（只读一次无效，必须三步走）
+Get-ChildItem $build -Recurse -Force -File | ForEach-Object {
+    $d = "$($_.FullName).tl"
+    [IO.File]::Copy($_.FullName, $d, $true)
+    [IO.File]::Delete($_.FullName)
+    [IO.File]::Move($d, $_.FullName)
+}
+```
+
+1800 个文件约 11 秒。**目录本身仍带 ReparsePoint（水位线标记），不影响文件读写，
+可以忽略。** 实测实体化后编译从「9 分 40 秒零产出」变成「2 分钟产出 759 个 .obj」。
+
+更省事的替代：在 OneDrive 客户端右键 build 目录 →「始终保留在此设备上」。
+
+**clangd 的路径要另写一份绝对路径**：`clangd` 不认 `${workspaceFolder}` 变量，
+写变量它会当成字面路径、找不到 `compile_commands.json`，表现为代码里到处报红。
+另外 OneDrive 同步可能把盘符改成小写（`o:\...`），与 VSCode 传给 clangd 的路径
+大小写不一致时同样匹配不上：
+
+```json
+"clangd.arguments": [
+  "--background-index",
+  "--query-driver=**",
+  "--compile-commands-dir=O:\\OneDrive\\ERDCX\\Hybrid_architecture\\E_cam01\\ESP32S3_Ecam\\build"
+]
+```
 
 `O:` 盘只放源码与配置（`sdkconfig` 等）没问题，那些文件改动频率低。
 
