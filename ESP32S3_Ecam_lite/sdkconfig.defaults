@@ -1,0 +1,98 @@
+# LCKFB-SZPI-ESP32-S3-VA board base configuration.
+#
+# NOTE: keep this file ASCII-only. IDF's kconfgen reads it with the platform
+# default codec (GBK on a Chinese Windows), so non-ASCII comments break the build.
+# Hardware parameters come from the vendor example 14-handheld, minus Bluetooth
+# and the ESP-SR voice pipeline.
+
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# ---- PSRAM: N16R8 is octal PSRAM, so OCT + 80MHz, flash in DIO ----
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_40M=y
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=2048
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+# 2026-09-25: 80M to 40M. The board started crashing in esp_psram_init at every
+# boot, cold start included. The faulting PC is in IROM (code fetched from flash)
+# and EXCVADDR is 0 -- a NULL dereference. If a flash read goes bad it comes back
+# as zeros, and dereferencing that is exactly NULL; the PSRAM is not even mapped
+# yet at that point. Lowering the clock is the cheapest mitigation for a marginal
+# flash. Once it is stable, try 80M again to find out which side is marginal.
+CONFIG_ESPTOOLPY_FLASHFREQ_40M=y
+
+# ---- CPU / cache ----
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
+CONFIG_ESP32S3_DATA_CACHE_64KB=y
+CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
+
+# ---- FATFS: long filenames + Chinese codepage ----
+CONFIG_FATFS_LFN_HEAP=y
+CONFIG_FATFS_CODEPAGE_936=y
+CONFIG_FATFS_API_ENCODING_UTF_8=y
+CONFIG_FATFS_VFS_FSTAT_BLKSIZE=4096
+
+# ---- LVGL ----
+# UI strings are English/icons for now; a CJK subset font is a later step.
+CONFIG_LV_COLOR_16_SWAP=y
+CONFIG_LV_MEM_CUSTOM=y
+CONFIG_LV_FONT_MONTSERRAT_14=y
+CONFIG_LV_FONT_MONTSERRAT_16=y
+CONFIG_LV_FONT_MONTSERRAT_20=y
+CONFIG_LV_FONT_MONTSERRAT_24=y
+CONFIG_LV_FONT_MONTSERRAT_28=y
+CONFIG_LV_FONT_FMT_TXT_LARGE=y
+CONFIG_LV_USE_PNG=y
+# NOTE: no CJK font is enabled in the lite build. UI strings are English and the
+# music page (the only place with Chinese file names) was removed.
+
+# ---- App: startup orchestration needs more than the 3584 default ----
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
+# SNTP: list several servers for redundancy (pool.ntp.org is often unreachable
+# from mainland China). This value is also the capacity of
+# esp_sntp_config_t.servers[], so it must be raised to list more than one.
+# NOTE: keep this file ASCII-only -- kconfgen reads it with the platform's
+# default codec (GBK here), and non-ASCII bytes make it fail to parse.
+CONFIG_LWIP_SNTP_MAX_SERVERS=3
+
+# ---- Console ----
+# Keep the secondary USB-Serial-JTAG console off. U-disk mode is gone in lite,
+# but UART0 remains the only log/flash path through the CH334F hub anyway.
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+# CONFIG_TINYUSB_MSC_ENABLED is not set
+
+# Keep camera DMA staging buffers small enough for the fragmented internal heap.
+CONFIG_CAMERA_DMA_BUFFER_SIZE_MAX=16384
+# CONFIG_CAMERA_PSRAM_DMA is not set
+
+# HTTP bridge removed in lite build; no httpd buffer tuning needed.
+
+# ---- mbedTLS: no hardware MPI, RSA runs in software ----
+# 2026-11-20: smtp.qq.com rotated its CA to "DigiCert Secure Site OV G5 TLS
+# CN RSA4096 SHA384 2022 CA1" -- a 4096-bit key. With CONFIG_MBEDTLS_HARDWARE_MPI
+# enabled the public-key verify step computes the wrong result and the handshake
+# dies with "PK verify failed FFFFBD70" (-0x4290), which the mail screen shows as
+# "Cannot reach server". SOC_RSA_MAX_BIT_LEN is 4096, so IDF does NOT fall back
+# to software for it, and MBEDTLS_LARGE_KEY_SOFTWARE_MPI only covers keys LARGER
+# than that -- useless here. Turning the hardware MPI off is the reliable fix.
+# Cost: RSA math gets slower (tens of ms); nothing on this board depends on it
+# being fast -- only the SMTP TLS handshake uses RSA here.
+# CONFIG_MBEDTLS_HARDWARE_MPI is not set
+
+# ---- mbedTLS: allocate TLS buffers from PSRAM ----
+# SMTP (app_mail.c) does a full TLS handshake with the 200-cert bundle. That
+# needs one large contiguous block, and by the time the UI/camera/audio are up
+# the internal heap is too fragmented for it -- the handshake then fails and the
+# screen only ever says "Cannot reach server". The device has 8MB of PSRAM
+# sitting idle; TLS never touches DMA, so PSRAM is safe here.
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+
+# NOTE: a vendor class (CONFIG_TINYUSB_VENDOR_COUNT) was briefly enabled here for
+# the "USB Display" mode (device as a PC monitor). That mode was removed on
+# 2026-09-26 because it needs a Windows IDD driver that would not start on the
+# target machines; see _removed/README.md. Left at 0 on purpose.

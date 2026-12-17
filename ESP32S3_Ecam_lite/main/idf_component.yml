@@ -1,0 +1,16 @@
+## IDF Component Manager Manifest File (ESP32S3_Ecam_lite)
+##
+## 精简分支只保留编译期真正用得到的托管组件：
+##  - 去掉 esp_codec_dev / Helix MP3（音频链路整体移除）
+##  - 去掉 esp_tinyusb（U 盘模式移除）
+##  - 去掉 espressif/qrcode（履带车页移除）
+dependencies:
+  espressif/esp32-camera: ^2.0.10            # GC0308 驱动 + JPEG 软编码(frame2jpg)
+  lvgl/lvgl: ~8.3.0
+  espressif/esp_lvgl_port: ~1.4.0            # LVGL 与 esp_lcd 的桥接
+  espressif/esp_lcd_touch_ft5x06: ~1.0.6     # 触摸屏驱动
+  ## 相册页解 TF 卡里的 JPEG；frame2jpg 也间接使用它。
+  espressif/esp_jpeg: ^1.3.1
+
+  idf:
+    version: '>=5.1.0'
