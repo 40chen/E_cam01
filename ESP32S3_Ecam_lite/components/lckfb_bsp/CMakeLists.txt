@@ -13,4 +13,5 @@ idf_component_register(
         espressif__esp_lcd_touch_ft5x06
         espressif__esp_lvgl_port
         lvgl__lvgl
+        espressif__esp_codec_dev
 )

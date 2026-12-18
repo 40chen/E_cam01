@@ -30,6 +30,7 @@
 
 #include "app_camera.h"
 #include "app_mic.h"
+#include "app_sound.h"
 #include "app_storage.h"
 
 static const char *TAG = "video";
@@ -425,6 +426,9 @@ esp_err_t app_video_start(char *out_path, size_t path_len)
         strlcpy(out_path, s_path, path_len);
     }
     xSemaphoreGive(s_lock);
+
+    /* 麦克风和快门声共用 I2S_NUM_1：先把 ES8311 TX 通路放掉，再开 ES7210 RX */
+    app_sound_release_hw();
 
     /* 音轨启动失败就不录：用户要的是带声音的视频 */
     err = app_mic_start();

@@ -2,8 +2,8 @@
  * page_settings.c — 设置页（lite 版）
  *
  * 分组列表：Network（WiFi 凭据 + 实时状态）/ Mail（SMTP 与邮箱）/
- * Storage（只读剩余空间）/ Reset（带二次确认的擦除）。
- * Sound（快门声/音量）和 Display（自动翻转）两组在 lite 分支移除。
+ * Sound（快门声开关 + 音量）/ Storage（只读剩余空间）/ Reset（带二次确认的擦除）。
+ * Display（自动翻转）在 lite 分支移除。
  *
  * 凭据通过 ui_input 软键盘输入，存 NVS（app_settings），保存 SSID 后立即
  * 发起连接（app_wifi）。状态行和剩余空间每秒刷新。
@@ -19,6 +19,7 @@
 
 #include "app_mail.h"
 #include "app_settings.h"
+#include "app_sound.h"
 #include "app_storage.h"
 #include "app_wifi.h"
 #include "lvgl.h"
@@ -39,6 +40,8 @@ static lv_obj_t *s_row_mailpass = NULL;
 static lv_obj_t *s_row_to = NULL;
 static lv_obj_t *s_row_free = NULL;
 static lv_obj_t *s_row_testmail = NULL;
+static lv_obj_t *s_sw_shutter = NULL;
+static lv_obj_t *s_sl_vol = NULL;
 static lv_timer_t *s_status_timer = NULL;
 
 /*---------------------------------------------------------------------------
@@ -281,7 +284,84 @@ static void row_testmail_cb(lv_event_t *e)
     }
 }
 
-/* lite 分支没有 Sound / Display 设置组：音频链路和 IMU 自动翻转已移除。 */
+/*---------------------------------------------------------------------------
+ * Sound：快门声开关 + 音量（只存在 RAM，掉电回默认：开 / 60）
+ *-------------------------------------------------------------------------*/
+/*
+ * 带开关的列表行。值文本默认右对齐在 -0，会被开关挡住，挪到 -50。
+ */
+static lv_obj_t *add_switch_row(lv_obj_t *parent, const char *label,
+                                lv_event_cb_t cb)
+{
+    lv_obj_t *row = ui_list_row_create(parent, label, "", false);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_CLICKABLE);      /* 只有开关可点 */
+
+    lv_obj_t *val = (lv_obj_t *)lv_obj_get_user_data(row);
+    if (val != NULL) {
+        lv_obj_align(val, LV_ALIGN_RIGHT_MID, -50, 0);
+    }
+
+    lv_obj_t *sw = lv_switch_create(row);
+    lv_obj_set_size(sw, 44, 22);
+    lv_obj_align(sw, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_set_user_data(sw, row);
+    lv_obj_add_event_cb(sw, cb, LV_EVENT_VALUE_CHANGED, NULL);
+    return sw;
+}
+
+static void shutter_switch_cb(lv_event_t *e)
+{
+    lv_obj_t *sw = lv_event_get_target(e);
+    app_sound_set_shutter_enabled(lv_obj_has_state(sw, LV_STATE_CHECKED));
+}
+
+/* 调音量的试听放自己的任务里：app_sound_play_shutter_preview() 会阻塞在 I2S 上 */
+static void volume_preview_task(void *arg)
+{
+    (void)arg;
+    app_sound_play_shutter_preview();
+    vTaskDelete(NULL);
+}
+
+static void volume_changed_cb(lv_event_t *e)
+{
+    lv_obj_t *sl = lv_event_get_target(e);
+    const int v = (int)lv_slider_get_value(sl);
+
+    app_sound_set_volume(v);
+
+    /* 百分比值文本挂在行的 user_data 上，先往上找一层 */
+    lv_obj_t *val = (lv_obj_t *)lv_obj_get_user_data(lv_obj_get_parent(sl));
+    if (val != NULL) {
+        lv_label_set_text_fmt(val, "%d", v);
+    }
+
+    if (lv_event_get_code(e) == LV_EVENT_VALUE_CHANGED) {
+        return;                 /* 拖动中只跟值和数字，不反复出声 */
+    }
+    if (xTaskCreate(volume_preview_task, "vol", 3072, NULL, 6, NULL) != pdPASS) {
+        ESP_LOGW(TAG, "no memory for volume preview task");
+    }
+}
+
+static void add_volume_row(lv_obj_t *parent, int initial)
+{
+    lv_obj_t *row = ui_list_row_create(parent, "Volume", "", false);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_CLICKABLE);   /* 只有滑条可点 */
+    lv_obj_t *val = (lv_obj_t *)lv_obj_get_user_data(row);
+    if (val != NULL) {
+        lv_label_set_text_fmt(val, "%d", initial);
+    }
+
+    s_sl_vol = lv_slider_create(row);
+    lv_obj_set_size(s_sl_vol, 150, 18);
+    lv_obj_align(s_sl_vol, LV_ALIGN_RIGHT_MID, -56, 0);
+    lv_slider_set_range(s_sl_vol, 0, 100);
+    lv_slider_set_value(s_sl_vol, initial, LV_ANIM_OFF);
+    lv_obj_set_ext_click_area(s_sl_vol, 8);
+    lv_obj_add_event_cb(s_sl_vol, volume_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(s_sl_vol, volume_changed_cb, LV_EVENT_RELEASED, NULL);
+}
 
 /*---------------------------------------------------------------------------
  * 行点击
@@ -484,6 +564,15 @@ lv_obj_t *page_settings_create(lv_obj_t *parent)
     s_row_testmail = add_row(content, "Send Test Email", "",
                              true, row_testmail_cb, NULL);
 
+    /* ---- Sound：快门声开关 + 音量试听 ---- */
+    add_section(content, "SOUND");
+    s_sw_shutter = add_switch_row(content, "Shutter Sound", shutter_switch_cb);
+    if (app_sound_shutter_enabled()) {
+        lv_obj_add_state(s_sw_shutter, LV_STATE_CHECKED);
+    }
+    add_volume_row(content, app_sound_get_volume());
+    ui_list_note_create(content, "Drag, then let go to hear it.");
+
     /* ---- Storage ---- */
     add_section(content, "STORAGE");
     s_row_free = add_row(content, "Free space", "", false, NULL, NULL);
@@ -519,4 +608,6 @@ void page_settings_destroy(void)
     s_row_to = NULL;
     s_row_free = NULL;
     s_row_testmail = NULL;
+    s_sw_shutter = NULL;
+    s_sl_vol = NULL;
 }

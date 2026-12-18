@@ -222,6 +222,62 @@ sdmmc_card_t *bsp_sdcard_get_card(void);
 esp_err_t bsp_camera_init(void);
 esp_err_t bsp_camera_deinit(void);
 
+/*==============================================================================
+ * 音频（ES8311 DAC + 板上功放）
+ * 板上没有把功放使能接到 GPIO，而是 PCA9557 bit1，播放前后用 bsp_pa_en() 控制。
+ * ES8311 只用于快门声播放；ES7210 麦克风由 app_mic.c 在录像时使用，
+ * 两者时分复用 I2S_NUM_1，不会同时初始化。
+ *============================================================================*/
+#define BSP_AUDIO_I2S_NUM   (I2S_NUM_1)
+#define BSP_AUDIO_MCLK      (GPIO_NUM_38)
+#define BSP_AUDIO_BCLK      (GPIO_NUM_14)
+#define BSP_AUDIO_WS        (GPIO_NUM_13)
+#define BSP_AUDIO_DOUT      (GPIO_NUM_45)
+#define BSP_AUDIO_DIN       (GPIO_NUM_12)
+
+/*
+ * 音量 0~100。esp_codec_dev 的 API 只接受这个范围，超过会直接报参数错。
+ *
+ * 映射关系（从 es8311.c + esp_codec_dev_vol.c 算出来的，2026-09-20 复核）：
+ *   esp_codec_dev_col_calc_hw_gain() = 20·log10(dac/pa) = 20·log10(3.3/5.0) = -3.6 dB
+ *   es8311_set_vol() 里是 `db -= hw_gain`，等于把整条曲线整体抬高 3.6 dB
+ *   → 寄存器 = (音量曲线 + 3.6 + 95.5) × 2 = 音量 + 98（近似）
+ * 所以：
+ *   vol 85  → DAC_REG32 = 183 (-4.0 dB)
+ *   vol 93  → DAC_REG32 = 191 (**0 dB，满量程**)
+ *   vol 100 → DAC_REG32 = 198 (+3.6 dB，**在满量程之上**)
+ *
+ * **93 以上是给 DAC 加数字增益**，对任何接近满刻度的素材就是硬削顶——
+ * 那是白送的失真。所以 bsp_audio_volume_set() 会把它夹在 93。
+ * 想让声音更大要靠素材本身的响度，不要再往上推这个寄存器。
+ */
+#define BSP_AUDIO_DEFAULT_VOLUME (93)
+/* 音量上限：再往上就是数字增益（见上面），一律夹住 */
+#define BSP_AUDIO_VOLUME_MAX     (93)
+
+/*
+ * 开机默认采样率。boot 时先按它把 ES8311 打开，之后播放中允许按素材自己的
+ * 采样率切换（bsp_audio_set_fs），所以它不再是"全工程唯一的采样率"。
+ *
+ * 默认值刻意留在 16000：设置页的 Test Speaker 和那条已经验证过的通路都是按
+ * 16kHz 标的定，动它没有好处。
+ */
+#define BSP_AUDIO_DEFAULT_RATE   (16000)
+
+esp_err_t  bsp_audio_init(void);
+esp_err_t  bsp_audio_deinit(void);
+/*
+ * 重配 I2S 与 ES8311 的采样率/位宽/声道数。rate 为 0 时忽略。
+ * 只支持 16bit / 立体声（helix 解码输出恒为 16bit，单声道由播放侧转立体声），
+ * 采样率支持 8k~48k 里 coeff_div[] 有对应行的档位，见实现里的 s_supported_rates。
+ * 不支持的组合返回 ESP_ERR_NOT_SUPPORTED。
+ */
+esp_err_t  bsp_audio_set_fs(uint32_t rate, uint32_t bits, int channels);
+esp_err_t  bsp_audio_write(void *buf, size_t len, size_t *written, uint32_t timeout_ms);
+esp_err_t  bsp_audio_mute(bool enable);
+esp_err_t  bsp_audio_volume_set(int volume);
+esp_err_t  bsp_audio_volume_get(int *volume);
+
 #ifdef __cplusplus
 }
 #endif

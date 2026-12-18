@@ -17,6 +17,7 @@
 #include "freertos/task.h"
 
 #include "app_camera.h"
+#include "app_sound.h"
 #include "app_storage.h"
 #include "app_video.h"
 #include "lckfb_bsp.h"
@@ -122,6 +123,32 @@ static void show_toast(const char *text, lv_color_t color)
 }
 
 /*---------------------------------------------------------------------------
+ * 快门声
+ *
+ * 必须放自己的任务里：app_sound_play_pcm() 会阻塞在 I2S 写入上（写完还要等
+ * DMA 排空），占着 LVGL 任务的话这段时间触摸采样整段丢失。
+ * 优先级 6 比 LVGL（4 左右）高一点，让“咔”紧跟快门；阻塞在 I2S 上时会立刻
+ * 让出 CPU，不会把界面压住。
+ *-------------------------------------------------------------------------*/
+static void shutter_sound_task(void *arg)
+{
+    (void)arg;
+    app_sound_play_shutter();
+    vTaskDelete(NULL);
+}
+
+static void play_shutter_sound(void)
+{
+    if (!app_sound_shutter_enabled()) {
+        return;
+    }
+    /* 建任务失败只是没声音，不弹提示：拍照本身成功了 */
+    if (xTaskCreate(shutter_sound_task, "shutter_snd", 3072, NULL, 6, NULL) != pdPASS) {
+        ESP_LOGW(TAG, "no memory for shutter sound task");
+    }
+}
+
+/*---------------------------------------------------------------------------
  * 拍照
  *-------------------------------------------------------------------------*/
 static void capture_done_async(void *arg)
@@ -193,6 +220,8 @@ static void trigger_capture(void)
             lv_obj_clear_state(s_shutter, LV_STATE_DISABLED);
         }
         show_toast("Out of memory", UI_COLOR_DANGER);
+    } else {
+        play_shutter_sound();
     }
 }
 

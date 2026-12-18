@@ -4,6 +4,7 @@
  * 硬件参数移植自立创官方示例 14-handheld/main/esp32_s3_szp.c（已在该板验证）。
  * 错误处理策略改为「返回错误码 + 记日志」，不在此层中止启动。
  */
+#include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -16,6 +17,7 @@
 #include "driver/i2c.h"
 #include "driver/ledc.h"
 #include "driver/spi_master.h"
+#include "driver/i2s_std.h"
 #include "driver/sdmmc_host.h"
 
 #include "esp_lcd_panel_io.h"
@@ -23,6 +25,14 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_touch_ft5x06.h"
 #include "esp_lvgl_port.h"
+
+#include "esp_codec_dev.h"
+#include "esp_codec_dev_defaults.h"
+#include "audio_codec_ctrl_if.h"
+#include "audio_codec_data_if.h"
+#include "audio_codec_gpio_if.h"
+#include "audio_codec_if.h"
+#include "es8311_codec.h"
 
 
 #include "esp_camera.h"
@@ -791,5 +801,499 @@ esp_err_t bsp_camera_deinit(void)
     /* SCCB 复用 I2C 端口 0，由 board 层持有，不会被 camera 关掉 */
     bsp_dvp_pwdn(1);
     s_camera_ready = false;
+    return ESP_OK;
+}
+
+/*==============================================================================
+ * 音频（ES8311）与麦克风（ES7210）时分复用 I2S_NUM_1：
+ * 播放快门声时用 ES8311 TX；录像开始前由 app_sound_release_hw() 释放，
+ * 交给 app_mic.c 的 ES7210 RX。
+ *============================================================================*/
+static esp_codec_dev_handle_t s_play_dev = NULL;
+static i2s_chan_handle_t s_i2s_tx = NULL;
+static const audio_codec_data_if_t *s_i2s_data_if = NULL;
+static const audio_codec_gpio_if_t *s_audio_gpio_if = NULL;
+static const audio_codec_ctrl_if_t *s_audio_ctrl_if = NULL;
+static const audio_codec_if_t *s_audio_codec_if = NULL;
+static uint32_t s_cur_rate = 0;
+static int s_volume = BSP_AUDIO_DEFAULT_VOLUME;
+static bool s_i2s_tx_enabled;
+
+esp_err_t bsp_audio_deinit(void)
+{
+    esp_err_t result = ESP_OK;
+
+    if (s_play_dev != NULL) {
+        const int close_err = esp_codec_dev_close(s_play_dev);
+        if (close_err != ESP_CODEC_DEV_OK) {
+            ESP_LOGE(TAG, "codec close failed: %d", close_err);
+            result = ESP_FAIL;
+        } else if (s_cur_rate != 0) {
+            s_i2s_tx_enabled = false;
+        }
+        esp_codec_dev_delete(s_play_dev);
+        s_play_dev = NULL;
+    }
+
+    if (s_i2s_tx != NULL && s_i2s_tx_enabled) {
+        const esp_err_t err = i2s_channel_disable(s_i2s_tx);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "i2s tx disable failed: %s", esp_err_to_name(err));
+            result = err;
+        } else {
+            s_i2s_tx_enabled = false;
+        }
+    }
+
+    if (s_audio_codec_if != NULL) {
+        if (audio_codec_delete_codec_if(s_audio_codec_if) != ESP_CODEC_DEV_OK) {
+            ESP_LOGE(TAG, "codec interface cleanup failed");
+            result = ESP_FAIL;
+        }
+        s_audio_codec_if = NULL;
+    }
+    if (s_audio_ctrl_if != NULL) {
+        if (audio_codec_delete_ctrl_if(s_audio_ctrl_if) != ESP_CODEC_DEV_OK) {
+            ESP_LOGE(TAG, "codec control interface cleanup failed");
+            result = ESP_FAIL;
+        }
+        s_audio_ctrl_if = NULL;
+    }
+    if (s_i2s_data_if != NULL) {
+        if (audio_codec_delete_data_if(s_i2s_data_if) != ESP_CODEC_DEV_OK) {
+            ESP_LOGE(TAG, "codec data interface cleanup failed");
+            result = ESP_FAIL;
+        }
+        s_i2s_data_if = NULL;
+    }
+    if (s_audio_gpio_if != NULL) {
+        if (audio_codec_delete_gpio_if(s_audio_gpio_if) != ESP_CODEC_DEV_OK) {
+            ESP_LOGE(TAG, "codec GPIO interface cleanup failed");
+            result = ESP_FAIL;
+        }
+        s_audio_gpio_if = NULL;
+    }
+    if (s_i2s_tx != NULL) {
+        const esp_err_t err = i2s_del_channel(s_i2s_tx);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "i2s tx delete failed: %s", esp_err_to_name(err));
+            result = err;
+        } else {
+            s_i2s_tx = NULL;
+            s_i2s_tx_enabled = false;
+        }
+    }
+
+    s_cur_rate = 0;
+    bsp_pa_en(0);
+    return result;
+}
+
+esp_err_t bsp_audio_init(void)
+{
+    if (s_play_dev != NULL && s_i2s_tx != NULL) {
+        return ESP_OK;                     /* 已初始化 */
+    }
+
+    i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(BSP_AUDIO_I2S_NUM, I2S_ROLE_MASTER);
+    chan_cfg.auto_clear = true;
+    esp_err_t err = i2s_new_channel(&chan_cfg, &s_i2s_tx, NULL);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "i2s new channel failed: %s", esp_err_to_name(err));
+        goto fail;
+    }
+
+    i2s_std_config_t std_cfg = {
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(BSP_AUDIO_DEFAULT_RATE),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(32, I2S_SLOT_MODE_STEREO),
+        .gpio_cfg = {
+            .mclk = BSP_AUDIO_MCLK,
+            .bclk = BSP_AUDIO_BCLK,
+            .ws   = BSP_AUDIO_WS,
+            .dout = BSP_AUDIO_DOUT,
+            .din  = BSP_AUDIO_DIN,
+        },
+    };
+    err = i2s_channel_init_std_mode(s_i2s_tx, &std_cfg);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "i2s init std mode failed: %s", esp_err_to_name(err));
+        goto fail;
+    }
+
+    /*
+     * 立刻启用发送通道——和官方示例（11-mp3_player/esp32_s3_szp.c 的
+     * bsp_audio_init）一致。
+     *
+     * 这里以前**故意不调**，注释里写的理由是"esp_codec_dev_open() 要重配槽位和
+     * 时钟，而 i2s_channel_reconfig_std_slot/_clock 要求通道处于停止状态"。
+     * 那个理由是错的，而且代价很大：
+     *
+     *   1) esp_codec_dev 在 set_fmt 里**自己会先 _i2s_drv_enable(false)** 把通道
+     *      停掉再重配，所以"必须给它留一个停止状态"这个顾虑根本不存在。
+     *   2) 一个**从未 enable 过**的通道直接走 reconfig → enable，I2S 的主时钟
+     *      起不来。症状极具迷惑性：ES8311 那边寄存器全对（复位已解除、时钟分频
+     *      正确、DAC 使能、音量满）、功放也开着，但 i2s_channel_write() 一个字节
+     *      都排不进 DMA（1000ms 超时、n=0）——PCM 压根到不了喇叭，能听到的只有
+     *      功放使能（PCA9557 bit1）开关那一下"啪"声。
+     *
+     * 另外，删掉 enable 之后 IDF 会一直打
+     *   E i2s_common: i2s_channel_disable: the channel has not been enabled yet
+     * 那行 ERROR 本身就是"跟驱动对着干"的迹象，现在它应该消失了。
+     */
+    err = i2s_channel_enable(s_i2s_tx);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "i2s tx channel enable failed: %s", esp_err_to_name(err));
+        goto fail;
+    }
+    s_i2s_tx_enabled = true;
+
+    audio_codec_i2s_cfg_t i2s_cfg = {
+        .port = BSP_AUDIO_I2S_NUM,
+        .rx_handle = NULL,
+        .tx_handle = s_i2s_tx,
+    };
+    s_i2s_data_if = audio_codec_new_i2s_data(&i2s_cfg);
+    if (s_i2s_data_if == NULL) {
+        err = ESP_FAIL;
+        ESP_LOGE(TAG, "codec i2s data if failed");
+        goto fail;
+    }
+
+    s_audio_gpio_if = audio_codec_new_gpio();
+    if (s_audio_gpio_if == NULL) {
+        err = ESP_FAIL;
+        ESP_LOGE(TAG, "codec GPIO interface creation failed");
+        goto fail;
+    }
+    audio_codec_i2c_cfg_t i2c_cfg = {
+        .port = BSP_I2C_NUM,
+        .addr = ES8311_CODEC_DEFAULT_ADDR,
+    };
+    s_audio_ctrl_if = audio_codec_new_i2c_ctrl(&i2c_cfg);
+    if (s_audio_ctrl_if == NULL) {
+        err = ESP_FAIL;
+        ESP_LOGE(TAG, "codec i2c ctrl if failed");
+        goto fail;
+    }
+
+    esp_codec_dev_hw_gain_t gain = {
+        .pa_voltage = 5.0,
+        .codec_dac_voltage = 3.3,
+    };
+    es8311_codec_cfg_t es8311_cfg = {
+        .ctrl_if = s_audio_ctrl_if,
+        .gpio_if = s_audio_gpio_if,
+        .codec_mode = ESP_CODEC_DEV_WORK_MODE_DAC,
+        /* 功放使能走 PCA9557 而不是 GPIO，所以这里留空，由播放侧调 bsp_pa_en() */
+        .pa_pin = GPIO_NUM_NC,
+        .pa_reverted = false,
+        .master_mode = false,
+        .use_mclk = true,
+        .digital_mic = false,
+        .invert_mclk = false,
+        .invert_sclk = false,
+        .hw_gain = gain,
+    };
+    s_audio_codec_if = es8311_codec_new(&es8311_cfg);
+    if (s_audio_codec_if == NULL) {
+        err = ESP_FAIL;
+        ESP_LOGE(TAG, "es8311 codec new failed");
+        goto fail;
+    }
+
+    esp_codec_dev_cfg_t dev_cfg = {
+        .dev_type = ESP_CODEC_DEV_TYPE_OUT,
+        .codec_if = s_audio_codec_if,
+        .data_if = s_i2s_data_if,
+    };
+    s_play_dev = esp_codec_dev_new(&dev_cfg);
+    if (s_play_dev == NULL) {
+        err = ESP_FAIL;
+        ESP_LOGE(TAG, "es8311 codec dev new failed");
+        goto fail;
+    }
+
+    /* 按唯一的那个采样率打开。之后 bsp_audio_set_fs() 再调同样的参数就是空操作，
+     * 不会走 close/open —— 那条路径会把 ES8311 的时钟分频器写坏（见 set_fs） */
+    err = bsp_audio_set_fs(BSP_AUDIO_DEFAULT_RATE, 16, 2);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "codec open failed: %s", esp_err_to_name(err));
+        goto fail;
+    }
+    bsp_audio_volume_set(s_volume);
+
+    ESP_LOGI(TAG, "audio ready (ES8311)");
+    return ESP_OK;
+
+fail:
+    bsp_audio_deinit();
+    return err;
+}
+
+/*
+ * 支持运行期切换的采样率。全部取自 esp_codec_dev/device/es8311/es8311.c 的
+ * coeff_div[] 里 mclk == rate * 256 的那些行，覆盖 MP3 的全部档位
+ * （MPEG1: 32/44.1/48k，MPEG2: 16/22.05/24k，MPEG2.5: 8/11.025/12k）。
+ * 表里没有的采样率会在 es8311_config_sample() 里返回 NOT_SUPPORTED，
+ * 那会让 esp_codec_dev_open() 半途失败，所以在这里先拦掉。
+ */
+static const uint32_t s_supported_rates[] = {
+    8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000,
+};
+
+/* ES8311 的 7 位 I2C 地址。esp_codec_dev 的 ES8311_CODEC_DEFAULT_ADDR 是 0x30
+ * （8 位写法），它内部会 >>1 再交给驱动；而 bsp_i2c_read/write 收的就是 7 位，
+ * 所以这里必须移位，不能直接把那个宏传进来。 */
+#define ES8311_ADDR_7BIT  (ES8311_CODEC_DEFAULT_ADDR >> 1)
+
+/* 寄存器号抄自 esp_codec_dev/device/es8311/es8311_reg.h —— 那个头文件不在该组件
+ * 对外暴露的 include 路径里（只有 include / interface / device/include），
+ * 所以在这里写死，改动时对照它。 */
+#define ES8311_REG_CLK_MGR02  (0x02)
+#define ES8311_REG_CLK_MGR03  (0x03)
+#define ES8311_REG_CLK_MGR04  (0x04)
+#define ES8311_REG_CLK_MGR05  (0x05)
+#define ES8311_REG_CLK_MGR06  (0x06)
+#define ES8311_REG_CLK_MGR07  (0x07)
+#define ES8311_REG_CLK_MGR08  (0x08)
+
+typedef struct {
+    uint8_t reg;
+    uint8_t preserve;   /* 写回时要保留的位（对应 es8311_config_sample 里的 &= 掩码） */
+    uint8_t expect;     /* 除 preserve 之外那些位的期望值 */
+} es8311_clk_reg_t;
+
+static void es8311_expected_clk_regs(uint32_t rate, es8311_clk_reg_t out[7])
+{
+    /*
+     * MCLK = 256 × fs（I2S_STD_CLK_DEFAULT_CONFIG 的 mclk_multiple 默认就是 256），
+     * 这个前提下 coeff_div[] 里 8k~48k 各行的 pre_div / pre_multi / adc_div /
+     * dac_div / bclk_div / lrck 全都一样，**唯一随采样率变的是 OSR**：
+     * 低采样率要用更高的过采样倍数，所以 ≤16kHz 是 0x20，≥22.05kHz 是 0x10。
+     * 这也是为什么官方例程（开机 48000）在 44.1k/48k 之间切来切去都没事——
+     * 那几档写进去的字节完全相同，它从没跨过"OSR 会变"的这条边界。
+     */
+    const uint8_t dac_osr = (rate <= 16000) ? 0x20 : 0x10;
+    static const es8311_clk_reg_t tpl[7] = {
+        { ES8311_REG_CLK_MGR02, 0x07, 0x00 },   /* 预分频 = 1，倍频 = 1 */
+        { ES8311_REG_CLK_MGR03, 0x80, 0x10 },   /* 单速模式，ADC OSR = 0x10 */
+        { ES8311_REG_CLK_MGR04, 0x80, 0x10 },   /* DAC OSR —— 随采样率变，下面覆盖 */
+        { ES8311_REG_CLK_MGR05, 0x00, 0x00 },   /* ADC / DAC 分频 = 1 */
+        { ES8311_REG_CLK_MGR06, 0xE0, 0x03 },   /* BCLK 分频 = 4（寄存器里写 4-1） */
+        { ES8311_REG_CLK_MGR07, 0xC0, 0x00 },   /* LRCK 分频高字节 */
+        { ES8311_REG_CLK_MGR08, 0x00, 0xFF },   /* LRCK 分频低字节，合计 256 */
+    };
+    memcpy(out, tpl, sizeof(tpl));
+    out[2].expect = dac_osr;
+}
+
+/*
+ * 回读 ES8311 的时钟分频寄存器，和该采样率的期望值比对，不一致就补写。
+ *
+ * 为什么需要这一步：esp_codec_dev 的 close/open 路径有顺序问题——close 走
+ * es8311_suspend()，最后把 RESET_REG00 写成 0x1F（bit7 = CSM 清零，芯片进复位态）；
+ * 接着 open 走 codec->set_fs → es8311_config_sample()，上面这 7 个寄存器就是在这时
+ * 写的，**此刻芯片还在复位态**；直到 open 末尾的 codec->enable(true) → es8311_start()
+ * 才把 CSM 重新拉起来，而 es8311_start() 根本不碰时钟分频器。
+ *
+ * 所以这几个写到底有没有生效，取决于 ES8311 在 CSM=0 时认不认 I2C 写。光读源码
+ * 定不下来（本 BSP 以前那版注释就是凭推理下了"写不进去"的结论，但没有实测过），
+ * 而两种答案对应的处理完全相反。回读校验把这个疑问一次问清楚：
+ *   - 没有警告日志 → 那几个写本来就是生效的，以前那条结论是错的；
+ *   - 有警告日志   → 疑点是真的，这里已经顺手补上，同时日志里留下了证据。
+ * 无论哪种，音频都能正常工作；正常情况下这里只是 7 次单字节 I2C 读（约 1ms）。
+ */
+static void es8311_align_clk_regs(uint32_t rate)
+{
+    es8311_clk_reg_t want[7];
+    es8311_expected_clk_regs(rate, want);
+
+    uint8_t fixed_count = 0;
+    for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+        uint8_t got = 0;
+        if (bsp_i2c_read(ES8311_ADDR_7BIT, want[i].reg, &got, 1) != ESP_OK) {
+            ESP_LOGW(TAG, "读 ES8311 REG%02X 失败，跳过本次时钟校验", want[i].reg);
+            return;
+        }
+        if ((uint8_t)(got & ~want[i].preserve) == want[i].expect) {
+            continue;
+        }
+        const uint8_t value = (uint8_t)((got & want[i].preserve) | want[i].expect);
+        if (fixed_count == 0) {
+            ESP_LOGW(TAG, "%" PRIu32 " Hz：ES8311 时钟寄存器与期望不符，说明 open 里那几个写"
+                          "没生效（见 es8311_align_clk_regs 注释），补写：", rate);
+        }
+        ESP_LOGW(TAG, "  REG%02X: 实际 0x%02X -> 期望 0x%02X", want[i].reg, got, value);
+        if (bsp_i2c_write(ES8311_ADDR_7BIT, want[i].reg, value) != ESP_OK) {
+            ESP_LOGE(TAG, "  REG%02X 补写失败", want[i].reg);
+        }
+        fixed_count++;
+    }
+
+    if (fixed_count > 0) {
+        ESP_LOGW(TAG, "%d 个寄存器已修正。这条日志请保留：它是「复位态写寄存器会丢」"
+                      "这个判断的第一个实测证据", fixed_count);
+    } else {
+        ESP_LOGI(TAG, "%" PRIu32 " Hz：ES8311 时钟寄存器校验通过（7 个全部符合预期）", rate);
+    }
+}
+
+esp_err_t bsp_audio_set_fs(uint32_t rate, uint32_t bits, int channels)
+{
+    ESP_RETURN_ON_FALSE(s_play_dev != NULL, ESP_ERR_INVALID_STATE, TAG, "audio not initialized");
+    if (rate == 0) {
+        return ESP_OK;
+    }
+    ESP_RETURN_ON_FALSE(bits == 16 && channels == 2, ESP_ERR_NOT_SUPPORTED, TAG,
+                        "只支持 16bit/立体声（请求 %" PRIu32 "bit/%dch）", bits, channels);
+    if (rate == s_cur_rate) {
+        return ESP_OK;          /* 采样率没变——同一档位的歌之间切换走的就是这条路 */
+    }
+    bool supported = false;
+    for (size_t i = 0; i < sizeof(s_supported_rates) / sizeof(s_supported_rates[0]); i++) {
+        if (s_supported_rates[i] == rate) {
+            supported = true;
+            break;
+        }
+    }
+    ESP_RETURN_ON_FALSE(supported, ESP_ERR_NOT_SUPPORTED, TAG,
+                        "不支持 %" PRIu32 " Hz（支持档位见 s_supported_rates）", rate);
+
+    /*
+     * 换采样率要给 I2S 重配时钟，中间有一小段抖动；不静音的话，DMA 里剩下的
+     * 那点残数据会以旧时钟的尾巴放出来，听着是"啪"的一声。
+     * 开机第一次打开（s_cur_rate == 0）没有这个问题，也不用多这一次 I2C 写。
+     */
+    const bool switching = (s_cur_rate != 0);
+    if (switching) {
+        bsp_audio_mute(true);
+    }
+
+    /*
+     * 走到这里说明 s_cur_rate == 0，是开机第一次打开，codec 还没 open 过，
+     * 这个 close 是空操作（esp_codec_dev_close 见 output_opened 为假会直接返回），
+     * 留着只是为了和下面 open 的成对关系清楚。
+     *
+     * **这段和官方例程 11-mp3_player 的 bsp_codec_set_fs() 是同一套写法**：每个文件
+     * 都 close + open，让 I2S 时钟跟着素材自己的采样率走。差别只在于本工程默认是
+     * 16000（那条例程默认 48000），第一次切换就会跨过 OSR 那条边界，所以多了一步
+     * 回读校验——见 es8311_align_clk_regs 的注释。
+     */
+    esp_codec_dev_close(s_play_dev);
+    if (switching) {
+        s_i2s_tx_enabled = false;
+    }
+
+    /*
+     * I2S 通道的停和启交给 esp_codec_dev 自己管：close() 会走 data_if 的
+     * enable(false) 把它停掉，open() 里 set_drv_fs() 重配完槽位和时钟之后再
+     * 启起来。**不要自己再调一遍** i2s_channel_disable/enable——重复调只会各
+     * 打一条 "has not been enabled yet" 的 ERROR，排查时反而误导。
+     *
+     * 采样率的时钟也是 open() 按 fs.sample_rate 配的，这里同样不要自己碰
+     * i2s_channel_reconfig_std_clock：那个调用要求通道处于停止状态，而此刻
+     * 通道已经被 close() 停掉了，自己再配一次既多余又容易撞状态错误。
+     */
+
+    esp_codec_dev_sample_info_t fs = {
+        .sample_rate = rate,
+        .channel = channels,
+        .bits_per_sample = bits,
+    };
+    esp_err_t err = esp_codec_dev_open(s_play_dev, &fs);
+    if (err != ESP_OK) {
+        /* 失败也要恢复运行，否则一次失败就把音频彻底钉死了 */
+        const esp_err_t enable_err = i2s_channel_enable(s_i2s_tx);
+        s_i2s_tx_enabled = (enable_err == ESP_OK);
+        if (switching) {
+            bsp_audio_mute(false);
+        }
+        /* 标记成"没打开过"：下次调用会走完整的 close/open 重来一遍，
+         * 而不是以为 codec 还好好地停在旧采样率上 */
+        s_cur_rate = 0;
+        ESP_LOGE(TAG, "codec open at %" PRIu32 "Hz/%" PRIu32 "bit/%dch failed: %s",
+                 rate, bits, channels, esp_err_to_name(err));
+        return err;
+    }
+    s_i2s_tx_enabled = true;
+
+    /* open 里那几个时钟寄存器写得太早（芯片还在复位态），回读校验一遍。
+     * 见 es8311_align_clk_regs 的长注释：正常情况下这里什么都不会做 */
+    es8311_align_clk_regs(rate);
+
+    /*
+     * 重开之后必须把音量补回去，否则就是全程静音。
+     *
+     * es8311_close() 内部会走 es8311_suspend()，把 DAC 音量寄存器
+     * （ES8311_DAC_REG32）写成 0x00；而 es8311_open() 不会恢复它。
+     * 也就是说每次切采样率都会把音量清零，而且**没有任何报错**——
+     * PCM 写进去了、功放也开了，就是没声音。
+     */
+    bsp_audio_volume_set(s_volume);
+
+    if (switching) {
+        bsp_audio_mute(false);
+    }
+
+    s_cur_rate = rate;
+    ESP_LOGI(TAG, "audio fs -> %" PRIu32 " Hz / %" PRIu32 " bit / %d ch", rate, bits, channels);
+    return ESP_OK;
+}
+
+esp_err_t bsp_audio_write(void *buf, size_t len, size_t *written, uint32_t timeout_ms)
+{
+    ESP_RETURN_ON_FALSE(s_play_dev != NULL, ESP_ERR_INVALID_STATE, TAG, "audio not initialized");
+    ESP_RETURN_ON_FALSE(buf != NULL, ESP_ERR_INVALID_ARG, TAG, "null buf");
+
+    /*
+     * 直接走 i2s_channel_write，不用 esp_codec_dev_write()。
+     *
+     * 原因：esp_codec_dev_write() 返回的是 esp_codec_dev_err_t（0 = OK），**不是
+     * 已写字节数**——它内部 _i2s_data_write() 把 i2s_channel_write 的
+     * bytes_written 丢掉了，只回 OK/DRV_ERR。也就是说通过它永远问不出"到底写进
+     * 去了几个字节"，而这正是排查"没声音"最需要的那个数字。
+     *
+     * 直接调是**等价**的：_i2s_data_write() 干的就是下面这一句（sw_vol 我们没装，
+     * 那个分支不走）。差别只是这里的超时可控，而且能拿到真实字节数。
+     */
+    if (s_i2s_tx == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    size_t n = 0;
+    esp_err_t err = i2s_channel_write(s_i2s_tx, buf, len, &n, timeout_ms);
+    if (written) {
+        *written = n;
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+    /* 短写要当失败报出去，别让调用方以为整段都放完了 */
+    return (n == len) ? ESP_OK : ESP_ERR_TIMEOUT;
+}
+
+esp_err_t bsp_audio_mute(bool enable)
+{
+    ESP_RETURN_ON_FALSE(s_play_dev != NULL, ESP_ERR_INVALID_STATE, TAG, "audio not initialized");
+    return esp_codec_dev_set_out_mute(s_play_dev, enable);
+}
+
+esp_err_t bsp_audio_volume_set(int volume)
+{
+    ESP_RETURN_ON_FALSE(s_play_dev != NULL, ESP_ERR_INVALID_STATE, TAG, "audio not initialized");
+    if (volume < 0) {
+        volume = 0;
+    } else if (volume > BSP_AUDIO_VOLUME_MAX) {
+        /* 93 以上是数字增益（0dBFS 在 93，100 是 +3.6dB）。夹住——
+         * 那增益对接近满刻度的素材只会削顶，不是"更响"。见头文件里的推导。 */
+        volume = BSP_AUDIO_VOLUME_MAX;
+    }
+    s_volume = volume;
+    return esp_codec_dev_set_out_vol(s_play_dev, volume);
+}
+
+esp_err_t bsp_audio_volume_get(int *volume)
+{
+    ESP_RETURN_ON_FALSE(volume != NULL, ESP_ERR_INVALID_ARG, TAG, "null out");
+    *volume = s_volume;
     return ESP_OK;
 }

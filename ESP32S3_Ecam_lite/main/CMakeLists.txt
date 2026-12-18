@@ -12,6 +12,8 @@ idf_component_register(
         "app/app_control.c"
         "app/app_ble.c"
         "app/app_mic.c"
+        "app/app_sound.c"
+        "app/shutter_sound.c"
         "ui/ui.c"
         "ui/splash_logo.c"
         "ui/ui_theme.c"

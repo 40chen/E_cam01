@@ -1,43 +1,118 @@
 # ESP32S3_Ecam_lite
 
-立创·实战派 ESP32-S3（LCKFB-SZPI-ESP32-S3-VA）固件的相机特化分支。保留相机、氛围灯、WiFi、邮件和相册；提供 **MJPEG + PCM 双流 AVI 录制（带声音）**、WiFi 图传与控制、BLE 兜底配网与控制；移除 MP3、U 盘、副屏、履带车、IMU 自动翻转等整机形态功能。
+立创·实战派 ESP32-S3（LCKFB-SZPI-ESP32-S3-VA）的运动相机风格精简固件。开发过程、设计取舍和未完成需求见 [`PROJECT_ARCHIVE.md`](PROJECT_ARCHIVE.md)。
 
-分支：`ecam-lite`（从 `main` 的 v1.3.6 分出）。
+## 硬件配置
 
-## 保留 / 移除
+### 核心
 
-| 保留 | 移除 |
+| 项目 | 规格 |
 | --- | --- |
-| GC0308 取景、VGA 拍照（JPEG 存 `/sdcard/PHOTO`） | MP3 播放、快门声、GB2312 中文字库 |
-| **MJPEG + PCM AVI 录制**（QVGA 320x240 / 10fps / 16kHz 单声道音轨） | U 盘模式、PC 副屏 |
-| WS2812 8x8 氛围灯：Manual + Test | 氛围灯 Spectrum（依赖音乐解码 PCM 和 FFT） |
-| WiFi 扫描 / 配置 / 状态、SNTP 对时 | 履带车模块、二维码、IMU 自动翻转 |
-| **精简 HTTP 桥**（图传 / 状态 / 控制 / 拍照 / 录像 / 灯） | HTTP 桥里的音乐 / 履带车 / 模块接口 |
-| **BLE 兜底配网 + 控制**（Nordic UART，不做图传） | TinyUSB、qrcode 依赖 |
-| SMTP 邮件（465 隐式 TLS）、照片附件、测试邮件 | Helix MP3 解码器 |
-| ES7210 板载麦克风采集（仅录像时工作） | BSP 里的音频输出初始化 |
-| 相册：缩略图、大图、邮件、批量删除 | — |
-| 设置：Network / Mail / Storage / Reset | 设置里的 Sound / Display 分组 |
+| 主控 | ESP32-S3，双核 240MHz |
+| Flash | 16MB（运行配置 DIO 40MHz） |
+| PSRAM | 8MB Octal（运行配置 40MHz） |
+| 分区 | `nvs` 24KB + `phy_init` 4KB + `factory` 4MB（`partitions.csv`） |
+| 无线 | WiFi 2.4GHz STA + BLE（NimBLE） |
+| USB / 串口 | 单个 Type-C 经 CH334F 分给 CH340K（UART0，日志与烧录）和 ESP32-S3 原生 USB（本分支未使用） |
+| 控制台 | UART0（GPIO43/44），115200 8N1 |
 
-## 目录
+### 显示与交互
 
-```
-ESP32S3_Ecam_lite/
-  main/
-    app_main.c              启动编排
-    app/                    存储、相机、视频、麦克风、WiFi、邮件、设置、氛围灯、
-                            HTTP 桥、BLE 兜底、控制命令分发
-    ui/                     LVGL 页面（主菜单、相机、相册、设置、氛围灯）
-    firmware_version.h
-  components/lckfb_bsp/     板级支持（音频相关代码已删）
-  assets/                   启动页 logo
-  tools/                    启动页图片转 C 数组脚本
-  hardware/                 原理图
-```
+| 项目 | 规格 |
+| --- | --- |
+| 屏幕 | 320x240 SPI TFT（ST7789 类），LVGL 8.3 |
+| LCD 引脚 | MOSI GPIO40、CLK GPIO41、DC GPIO39、背光 GPIO42；片选由 PCA9557 bit0 控制 |
+| 触摸 | FT5x06 电容触摸，走 I2C（SDA GPIO1 / SCL GPIO2） |
+| 按键 | Boot 键 GPIO0（拍照 / 录像切换） |
+| IO 扩展 | PCA9557 @0x19：bit0 LCD_CS，bit1 PA_EN（功放使能），bit2 DVP_PWDN（摄像头掉电） |
+| 模块口 | GPIO10 / GPIO11（本分支 GPIO10 由 WS2812 占用，GPIO11 空闲） |
 
-## 构建与烧录
+### 相机与存储
 
-使用 ESP-IDF 5.1.7（和完整版一致）：
+| 项目 | 规格 |
+| --- | --- |
+| 摄像头 | GC0308，DVP 8bit，原生 VGA 640x480，无硬件 JPEG 编码 |
+| 相机引脚 | XCLK GPIO5、PCLK GPIO7、VSYNC GPIO3、HREF GPIO46、D0~D7 GPIO16/18/8/17/15/6/4/9 |
+| 摄像头电源 | PCA9557 bit2（DVP_PWDN）控制 |
+| TF 卡 | SDMMC 1-bit，FAT32，挂载点 `/sdcard` |
+| TF 引脚 | CLK GPIO47、CMD GPIO48、DAT0 GPIO21 |
+| 照片目录 | `/sdcard/PHOTO`（`IMG_*.jpg`） |
+| 视频目录 | `/sdcard/VIDEO`（`VID_*.avi`） |
+
+### 音频
+
+| 项目 | 规格 |
+| --- | --- |
+| 扬声器链路 | ES8311 DAC → 板载功放（PCA9557 bit1 使能），仅用于快门声 |
+| 麦克风链路 | ES7210 ADC + 板载麦克风，仅录像时采集音轨 |
+| I2S | 两路芯片共用 I2S_NUM_1，分时复用：拍照用 TX，录像用 RX |
+| 音频引脚 | MCLK GPIO38、BCLK GPIO14、WS GPIO13、DOUT GPIO45、DIN GPIO12 |
+| I2C 地址 | ES8311 @0x18，PCA9557 @0x19（与触摸 / 摄像头 SCCB 共用 I2C0） |
+| 默认格式 | 16kHz / 16bit；快门声为立体声 PCM，录像音轨为单声道 PCM |
+
+### 氛围灯
+
+| 项目 | 规格 |
+| --- | --- |
+| 灯板 | WS2812 8x8（64 颗），GRB 线序 |
+| 数据脚 | DIN GPIO10，RMT DMA 整帧发送 |
+
+原理图见 `hardware/SCH_ESP32-S3-V1_0_1_2026-09-14.pdf`。
+
+## 功能说明
+
+- **拍照**：VGA 640x480 JPEG，存入 `/sdcard/PHOTO/IMG_*.jpg`；支持 `B&W` / `Neg` 滤镜（传感器寄存器直出，预览与照片一致）。
+- **录像**：QVGA 320x240、目标 10fps 的 MJPEG 视频 + 16kHz/16bit 单声道 PCM 音轨，封装为标准 AVI，存入 `/sdcard/VIDEO/VID_*.avi`，无音轨以外编码；停止时回填真实帧率、两流长度和 `idx1` 索引。上限 3600 个索引块（约 3 分钟），TF 卡剩余空间低于 256KB 自动收尾。
+- **快门声**：拍照时由 ES8311 播放 flash 内置 PCM（约 415ms）；设置页可开关、可调音量并试听。录像占用麦克风期间不播放。
+- **取景**：传感器全程 VGA，预览在软件内 2x2 抽样到 QVGA 显示，目标 15fps。
+- **氛围灯**：Manual 色轮调色相 + 亮度 0~100；Test 按灯珠顺序逐颗点亮；刷新 20fps，低于相机预览优先级。
+- **WiFi**：设置页扫描 AP、软键盘输入密码、连接、状态刷新、忘记网络；联网后 SNTP 对时，文件名用北京时间。
+- **邮件**：SMTP 465 隐式 TLS，按发件人域名自动补服务器；相册大图页可把照片作为附件发送（单封上限 18MB）；设置页可发测试邮件。
+- **相册**：三列缩略图，支持大图、删除、批量选择与邮件附件；只显示照片，不显示视频。
+- **设置**：Network / Mail / Sound / Storage / Reset 五组。
+- **HTTP 桥（给 R_rcbot 上位机）**：`GET /api/status`（含 `features` 能力表）、`GET /api/frame.jpg`、`POST /api/capture`、`GET /api/photos`、`GET /api/photo?name=`、`POST /api/camera`、`GET/POST /api/led`、`GET/POST /api/video`、`POST /api/control`。图传可远程开关，关闭后不再编码 JPEG。
+- **BLE 兜底**：设备名 `ECAM-A1`，Nordic UART Service，JSON 行协议；用于 WiFi 配网、状态回报和控制命令，**不传图像**。只在没有 WiFi 连接时广播，配网成功拿到 IP 后主动断开并停止广播，掉网后自动恢复。
+- **WiFi 控制**：`POST /api/control` 与 BLE 共用同一套命令分发（配网、拍照、录像、灯、图传开关）。
+
+## 使用说明
+
+### 开机与取景
+
+1. 上电后显示启动页，随后直接进入取景页。
+2. 顶栏（24px）：左侧菜单按钮进入 2x2 主菜单（Camera / Ambient / Photos / Settings）；中间显示 `PHOTO VGA` 或 `VIDEO QVGA/10`，录制时变为红点 + `REC mm:ss`；右侧依次是氛围灯、相册、设置快捷入口。
+3. 右侧边缘竖排 `PHOTO` / `VIDEO` 用于切换模式；录制期间置灰不可切换。
+4. 底部中间是快门，两侧是 `B&W` / `Neg` 滤镜小按钮。
+
+### 拍照
+
+- 在 `PHOTO` 模式下点底部白色快门，或短按 Boot 键（GPIO0）。
+- 按下后画面定格约 1 秒，串口与屏幕提示保存结果（显示文件名）。
+- 拍照时会播快门声；可在 **Settings → SOUND** 关闭或调节音量（拖动滑条松手试听）。
+
+### 录像
+
+1. 点右侧 `VIDEO` 切换模式，快门变红。
+2. 点红色快门或短按 Boot 键开始录制，屏幕出现 `REC mm:ss` 时间码并提示 Recording。
+3. 再点一次快门 / Boot 键停止，提示 Saving video...，完成后提示 Video saved。
+4. 录像带声音：视频 320x240 10fps，音频 16kHz 单声道。录制期间不能拍照；离开取景页会自动停止并保存。
+5. 视频不上屏幕也不出现在相册里。关机或退出后把 TF 卡插到电脑，用 VLC / PotPlayer 播放 `/sdcard/VIDEO/VID_*.avi`。
+
+### 氛围灯 / 相册 / 设置
+
+- 顶栏氛围灯图标或主菜单 **Ambient** 进入；离开页面不熄灯，点页面底部 **Turn off light** 关闭。
+- 顶栏相册图标或主菜单 **Photos** 进入相册；点缩略图看大图，大图页可发送邮件或删除。
+- 顶栏齿轮或主菜单 **Settings** 进入设置：先配置 WiFi，再按需配置邮箱。
+
+### 上位机（R_rcbot）
+
+- 手机与相机接入同一 WiFi，在 R_rcbot 填相机 IP（默认自动补 `:80`）。
+- 相机页支持拍照、开始/停止录制、图传开/关、滤镜和氛围灯。
+- 上位机读取 `/api/status` 的 `features`，对不支持的按钮灰显不可点。
+- 无 WiFi 时用 BLE 搜索 `ECAM-A1` 连接，可下发配网和控制命令；配网成功后 BLE 会自动断开，这是正常行为。
+
+### 编译与烧录
+
+使用 **ESP-IDF 5.1.7**（不要与 5.3.x 混用）：
 
 ```bash
 idf.py set-target esp32s3
@@ -45,69 +120,12 @@ idf.py build
 idf.py -p COMx flash monitor
 ```
 
-> ⚠️ 工程在 OneDrive 同步盘下。搬动目录后必须**全新构建**（删掉 `build/`），不要贪图增量编译——旧 `CMakeCache.txt` 里的绝对路径和 ninja 时间戳会编出混版本的固件，表现为卡在启动阶段反复重启。详见完整版 README 的“构建目录与 OneDrive 同步”一节。
+Windows 上若 `export.ps1` 找不到默认 Python 环境，先设置：
 
-`dependencies.lock` 已按精简后的 `main/idf_component.yml` 重新生成并提交，只锁 esp32-camera / LVGL / esp_lvgl_port / LCD touch / esp_jpeg 五个组件。
+```powershell
+$env:IDF_PYTHON_ENV_PATH = "C:\Espressif\python_env\idf5.1_py3.11_env"
+. "C:\Espressif\frameworks\esp-idf-v5.1.7\export.ps1"
+idf.py build
+```
 
-## UI 逻辑（运动相机风格）
-
-开机启动页结束后**直接进入取景页**，不再先进九宫格菜单，逻辑参照 DJI Action 一类运动相机：
-
-- 顶部状态栏压缩到 24px：左侧 `MENU` 进入主菜单；中间显示当前模式（`PHOTO VGA` / `VIDEO QVGA/10`）或录制红点 + `REC mm:ss` 时间码；右侧三个快捷入口依次是氛围灯、相册、设置。
-- `PHOTO` / `VIDEO` 切换竖排在**右侧边缘**，不再占底部整行；按钮半透明，平时只露出小块边缘。
-- 底部控制区压缩到 60px：中间一个快门，左右两个极小的 `B&W` / `Neg` 滤镜药丸；中间画面基本不被遮挡。
-- `PHOTO` 模式快门为白色，点一下拍照；`VIDEO` 模式快门变红，点一下开始录制，再点一下停止。录制期间模式切换会置灰，顶部走红点和时间码。
-- Boot 键（GPIO0）跟随当前模式：照片模式拍照，视频模式切换录制，按住仍只触发一次。
-- 主菜单保留为 2x2（Camera / Ambient / Photos / Settings），从左上角 `MENU` 进入，作为快捷入口之外的完整导航。
-
-## 拍照与录制
-
-- **拍照**：取景页大快门或 Boot 键（GPIO0），按住只拍一张。传感器全程 VGA(640x480)，预览在软件里 2x2 抽成 QVGA，照片存 `/sdcard/PHOTO/IMG_*.jpg`。
-- **录制**：切到 `VIDEO` 模式后点大快门开始 / 再点一次停止。视频每帧从预览缓冲抽成 QVGA 后软编码成 JPEG，音频由 ES7210 板载麦克风采集为 16kHz/16bit/单声道 PCM；两者作为 AVI 的两个流写入 `/sdcard/VIDEO/VID_*.avi`。停止时回填真实帧率、两流长度和 `idx1` 索引，掉帧也不会让播放时长失真。
-- **上限**：视频+音频索引合计 3600 块（约 3 分钟 @10fps）；TF 卡剩余空间低于 256KB 时自动停止。录满或空间不足会自动收尾并写完整索引。
-- **并发**：录制期间不能再按快门（会提示先停止录制），避免两条 JPEG 编码路径抢同一把锁。离开取景页会自动停止并等待文件写完。
-
-为什么视频是 QVGA 而不是 VGA：软编码 640x480 一帧要几百毫秒，会直接把 LVGL 触摸采样压住；320x240 的像素数是 1/4，编码时间约 1/4，而屏幕本身也只有 320x240，画面细节没有损失。
-
-## 氛围灯
-
-进 **Ambient** 页自动开灯，离开页面不熄灯，底部 **Turn off light** 才真正关灯并把 GPIO10 还给输入上拉态。
-
-- **Manual**：色轮调色相 + 竖条调亮度（0~100）。
-- **Test**：按 WS2812 串行顺序逐颗点亮，100ms 一颗，用于查灯珠顺序。
-
-RMT 沿用完整版的 DMA 整帧发送和 GRB 线序；刷新降到 20fps、任务优先级降到 2，低于相机预览任务（3）和 LVGL（6），录制时主动让路。
-
-## HTTP 桥（上位机）
-
-为了让 R_rcbot 上位机重新连上，lite 分支加回了一个**精简 HTTP 桥**（`app/app_web.c`），只保留相机链路需要的接口：
-
-- `GET /api/status`：状态。为兼容上位机的 `ecam.normalize()`，`music` / `module` 返回占位字段。
-- `GET /api/frame.jpg`：QVGA 单帧 JPEG（复用 `app_camera_preview_jpeg`）。
-- `POST /api/capture`、相册 `GET /api/photos`、`GET /api/photo?name=`。
-- `POST /api/camera`（滤镜）、`GET/POST /api/led`、`GET/POST /api/video`（开始/停止录制）。
-- `POST /api/control`：下发和 BLE 完全相同的 JSON 命令（WiFi 配网、拍照、录像、灯、图传开关），因此 WiFi 也能完整控制。
-- 没有音乐 / 履带车 / 模块 / U 盘接口。LED 的 `effect=1` 在上位机老 UI 里是频谱，lite 会按 Test 处理。
-- `/api/status` 返回 `features` 能力表，上位机据此灰显不支持的按钮。
-
-地址填相机 IP 即可，上位机会自动补 `:80`；设备端不再有“连不上”的问题。
-
-## BLE 兜底（配网 + 控制，不做图传）
-
-NimBLE Nordic UART Service（设备名 `ECAM-A1`），JSON 行协议：
-
-- `{"t":"wifi","cmd":"scan|join|status|forget"}`：配网与 IP 回报；
-- `{"t":"status"}`：状态 + `features` 能力表；
-- `{"t":"cam","cmd":"capture|record|effect"}`、`{"t":"led","cmd":"set"}`、`{"t":"stream","cmd":"on|off"}`：控制。
-
-**只在没 WiFi 时工作**：开机若无已保存网络则广播；配网成功拿到 IP 后主动断开 BLE 并停止广播，掉网后自动恢复广播。BLE 永不传 JPEG 帧，图传只走 WiFi。
-
-## WiFi 与邮件
-
-设置页应保持和完整版一致：Network 扫 AP、软键盘输密码、Status 实时状态、失败可重连；Mail 按 From 域名自动补 SMTP 服务器，只支持 465 隐式 TLS。相册大图页的 **Email** 把照片作为附件发出（流式 base64，单封上限 18MB）。
-
-视频文件不会出现在相册里，也没有板载播放器；把 TF 卡插到电脑上即可播放 `.avi`（VLC / PotPlayer 均可）。
-
-## 版本
-
-`main/firmware_version.h` 中为 `v1.1.0-lite`。本分支独立版本号，不与完整版 `v1.3.x` 或履带车固件跟随。
+工程位于 OneDrive 同步目录，搬动目录后请删除 `build/` 全量重建，避免旧路径缓存编出混版本固件。
