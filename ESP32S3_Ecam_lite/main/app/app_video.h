@@ -46,7 +46,11 @@ void app_video_service(void);
 /* 写一帧已经编码好的 JPEG。只能在相机取帧任务里调用。 */
 esp_err_t app_video_write_frame(const uint8_t *jpg, size_t jpg_len);
 
+/* 写一段 16kHz/16bit/单声道 PCM 音轨。只能在音频采集任务里调用。 */
+esp_err_t app_video_write_audio(const uint8_t *pcm, size_t pcm_len);
+
 bool     app_video_is_active(void);
+uint32_t app_video_frame_count(void);
 esp_err_t app_video_wait_stopped(uint32_t timeout_ms);
 const char *app_video_last_path(void);
 

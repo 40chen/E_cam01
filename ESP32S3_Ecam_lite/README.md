@@ -1,6 +1,6 @@
 # ESP32S3_Ecam_lite
 
-立创·实战派 ESP32-S3（LCKFB-SZPI-ESP32-S3-VA）固件的精简分支。目标是把音频、HTTP、U 盘、副屏、履带车、IMU 自动翻转等功能的 Flash / RAM / CPU 全部让给相机，在保留拍照的前提下增加 **MJPEG AVI 视频录制**，并让取景和录制更跟手。
+立创·实战派 ESP32-S3（LCKFB-SZPI-ESP32-S3-VA）固件的相机特化分支。保留相机、氛围灯、WiFi、邮件和相册；提供 **MJPEG + PCM 双流 AVI 录制（带声音）**、WiFi 图传与控制、BLE 兜底配网与控制；移除 MP3、U 盘、副屏、履带车、IMU 自动翻转等整机形态功能。
 
 分支：`ecam-lite`（从 `main` 的 v1.3.6 分出）。
 
@@ -9,10 +9,13 @@
 | 保留 | 移除 |
 | --- | --- |
 | GC0308 取景、VGA 拍照（JPEG 存 `/sdcard/PHOTO`） | MP3 播放、快门声、GB2312 中文字库 |
-| **MJPEG AVI 录制**（QVGA 320x240 / 10fps / 存 `/sdcard/VIDEO`） | HTTP 控制桥、U 盘模式、PC 副屏 |
-| WS2812 8x8 氛围灯：Manual + Test | 氛围灯 Spectrum（依赖音乐 PCM 和 FFT） |
+| **MJPEG + PCM AVI 录制**（QVGA 320x240 / 10fps / 16kHz 单声道音轨） | U 盘模式、PC 副屏 |
+| WS2812 8x8 氛围灯：Manual + Test | 氛围灯 Spectrum（依赖音乐解码 PCM 和 FFT） |
 | WiFi 扫描 / 配置 / 状态、SNTP 对时 | 履带车模块、二维码、IMU 自动翻转 |
-| SMTP 邮件（465 隐式 TLS）、照片附件、测试邮件 | Helix MP3 解码器、esp_codec_dev、TinyUSB、qrcode 依赖 |
+| **精简 HTTP 桥**（图传 / 状态 / 控制 / 拍照 / 录像 / 灯） | HTTP 桥里的音乐 / 履带车 / 模块接口 |
+| **BLE 兜底配网 + 控制**（Nordic UART，不做图传） | TinyUSB、qrcode 依赖 |
+| SMTP 邮件（465 隐式 TLS）、照片附件、测试邮件 | Helix MP3 解码器 |
+| ES7210 板载麦克风采集（仅录像时工作） | BSP 里的音频输出初始化 |
 | 相册：缩略图、大图、邮件、批量删除 | — |
 | 设置：Network / Mail / Storage / Reset | 设置里的 Sound / Display 分组 |
 
@@ -22,7 +25,8 @@
 ESP32S3_Ecam_lite/
   main/
     app_main.c              启动编排
-    app/                    存储、相机、视频、WiFi、邮件、设置、氛围灯
+    app/                    存储、相机、视频、麦克风、WiFi、邮件、设置、氛围灯、
+                            HTTP 桥、BLE 兜底、控制命令分发
     ui/                     LVGL 页面（主菜单、相机、相册、设置、氛围灯）
     firmware_version.h
   components/lckfb_bsp/     板级支持（音频相关代码已删）
@@ -59,8 +63,8 @@ idf.py -p COMx flash monitor
 ## 拍照与录制
 
 - **拍照**：取景页大快门或 Boot 键（GPIO0），按住只拍一张。传感器全程 VGA(640x480)，预览在软件里 2x2 抽成 QVGA，照片存 `/sdcard/PHOTO/IMG_*.jpg`。
-- **录制**：切到 `VIDEO` 模式后点大快门开始 / 再点一次停止。每帧从预览缓冲抽成 QVGA 后软编码成 JPEG，按标准单流 MJPEG AVI 写入 `/sdcard/VIDEO/VID_*.avi`，无音轨。停止时会回填真实帧率、帧数和 `idx1` 索引，因此掉帧也不会让播放时长失真。
-- **上限**：最多 1800 帧（约 3 分钟 @10fps）；TF 卡剩余空间低于 256KB 时自动停止。录满或空间不足会自动收尾并写完整索引。
+- **录制**：切到 `VIDEO` 模式后点大快门开始 / 再点一次停止。视频每帧从预览缓冲抽成 QVGA 后软编码成 JPEG，音频由 ES7210 板载麦克风采集为 16kHz/16bit/单声道 PCM；两者作为 AVI 的两个流写入 `/sdcard/VIDEO/VID_*.avi`。停止时回填真实帧率、两流长度和 `idx1` 索引，掉帧也不会让播放时长失真。
+- **上限**：视频+音频索引合计 3600 块（约 3 分钟 @10fps）；TF 卡剩余空间低于 256KB 时自动停止。录满或空间不足会自动收尾并写完整索引。
 - **并发**：录制期间不能再按快门（会提示先停止录制），避免两条 JPEG 编码路径抢同一把锁。离开取景页会自动停止并等待文件写完。
 
 为什么视频是 QVGA 而不是 VGA：软编码 640x480 一帧要几百毫秒，会直接把 LVGL 触摸采样压住；320x240 的像素数是 1/4，编码时间约 1/4，而屏幕本身也只有 320x240，画面细节没有损失。
@@ -74,6 +78,30 @@ idf.py -p COMx flash monitor
 
 RMT 沿用完整版的 DMA 整帧发送和 GRB 线序；刷新降到 20fps、任务优先级降到 2，低于相机预览任务（3）和 LVGL（6），录制时主动让路。
 
+## HTTP 桥（上位机）
+
+为了让 R_rcbot 上位机重新连上，lite 分支加回了一个**精简 HTTP 桥**（`app/app_web.c`），只保留相机链路需要的接口：
+
+- `GET /api/status`：状态。为兼容上位机的 `ecam.normalize()`，`music` / `module` 返回占位字段。
+- `GET /api/frame.jpg`：QVGA 单帧 JPEG（复用 `app_camera_preview_jpeg`）。
+- `POST /api/capture`、相册 `GET /api/photos`、`GET /api/photo?name=`。
+- `POST /api/camera`（滤镜）、`GET/POST /api/led`、`GET/POST /api/video`（开始/停止录制）。
+- `POST /api/control`：下发和 BLE 完全相同的 JSON 命令（WiFi 配网、拍照、录像、灯、图传开关），因此 WiFi 也能完整控制。
+- 没有音乐 / 履带车 / 模块 / U 盘接口。LED 的 `effect=1` 在上位机老 UI 里是频谱，lite 会按 Test 处理。
+- `/api/status` 返回 `features` 能力表，上位机据此灰显不支持的按钮。
+
+地址填相机 IP 即可，上位机会自动补 `:80`；设备端不再有“连不上”的问题。
+
+## BLE 兜底（配网 + 控制，不做图传）
+
+NimBLE Nordic UART Service（设备名 `ECAM-A1`），JSON 行协议：
+
+- `{"t":"wifi","cmd":"scan|join|status|forget"}`：配网与 IP 回报；
+- `{"t":"status"}`：状态 + `features` 能力表；
+- `{"t":"cam","cmd":"capture|record|effect"}`、`{"t":"led","cmd":"set"}`、`{"t":"stream","cmd":"on|off"}`：控制。
+
+**只在没 WiFi 时工作**：开机若无已保存网络则广播；配网成功拿到 IP 后主动断开 BLE 并停止广播，掉网后自动恢复广播。BLE 永不传 JPEG 帧，图传只走 WiFi。
+
 ## WiFi 与邮件
 
 设置页应保持和完整版一致：Network 扫 AP、软键盘输密码、Status 实时状态、失败可重连；Mail 按 From 域名自动补 SMTP 服务器，只支持 465 隐式 TLS。相册大图页的 **Email** 把照片作为附件发出（流式 base64，单封上限 18MB）。
@@ -82,4 +110,4 @@ RMT 沿用完整版的 DMA 整帧发送和 GRB 线序；刷新降到 20fps、任
 
 ## 版本
 
-`main/firmware_version.h` 中为 `v1.0.0-lite`。本分支独立版本号，不与完整版 `v1.3.x` 或履带车固件跟随。
+`main/firmware_version.h` 中为 `v1.1.0-lite`。本分支独立版本号，不与完整版 `v1.3.x` 或履带车固件跟随。

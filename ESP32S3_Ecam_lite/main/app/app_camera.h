@@ -61,4 +61,11 @@ void app_camera_set_frame_cb(app_camera_frame_cb_t cb, void *user);
  * out_path 非空时回填实际保存的完整路径。 */
 esp_err_t app_camera_capture(char *out_path, size_t path_len);
 
-/* lite 分支没有 HTTP 桥，app_camera_preview_jpeg() 已移除。 */
+/*
+ * 抓一帧 -> 缩到 QVGA(320x240) -> 软件 JPEG 编码 -> 留在内存里，
+ * 给精简 HTTP 桥的 GET /api/frame.jpg 用。
+ *
+ * 与拍照共用同一把串行锁和 frame2jpg；成功后 *out_jpg 是 malloc 出来的，
+ * 调用方负责 free()。相机没在跑时返回 ESP_ERR_INVALID_STATE。
+ */
+esp_err_t app_camera_preview_jpeg(uint8_t **out_jpg, size_t *out_len);

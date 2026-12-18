@@ -57,6 +57,13 @@ static void                 *s_frame_user = NULL;
 static uint16_t *s_preview_buf[2] = { NULL, NULL };
 static int       s_preview_idx = 0;          /* 当前交给界面的那块 */
 
+/*
+ * QVGA JPEG 预览缓冲（惰性分配、常驻 PSRAM）。只给 HTTP /api/frame.jpg 用：
+ * 320x240 的像素数是 VGA 的 1/4，软编码时间也降到 1/4，不会把 LVGL 触摸
+ * 采样压住。录制时和抓拍共用 s_lock 串行化 encoder。
+ */
+static uint16_t *s_http_buf = NULL;
+
 /* 用户选的特效。相机关着的时候也得记住，见 app_camera_start() 里的补写 */
 static app_camera_effect_t s_effect = APP_CAM_EFFECT_NORMAL;
 
@@ -158,7 +165,9 @@ static void preview_task(void *arg)
          */
         app_camera_frame_cb_t cb = s_frame_cb;
         void *user = s_frame_user;
-        if (cb == NULL) {
+        /* 没有 UI 回调时通常可以直接睡；但 HTTP 远程启动录像时没有界面，
+         * 取帧任务仍必须继续供帧给 app_video，否则录出来是空文件。 */
+        if (cb == NULL && !app_video_is_active()) {
             vTaskDelay(pdMS_TO_TICKS(50));
             continue;
         }
@@ -179,7 +188,9 @@ static void preview_task(void *arg)
                 uint16_t *back = s_preview_buf[s_preview_idx ^ 1];
                 downscale_half((const uint16_t *)fb->buf, fb->width,
                                back, PREVIEW_W, PREVIEW_H);
-                cb((const uint8_t *)back, PREVIEW_W, PREVIEW_H, user);
+                if (cb != NULL) {
+                    cb((const uint8_t *)back, PREVIEW_W, PREVIEW_H, user);
+                }
                 s_preview_idx ^= 1;
                 video_src = back;
             }
@@ -467,4 +478,63 @@ done:
     return ret;
 }
 
-/* lite 分支没有 HTTP 桥，app_camera_preview_jpeg() 已移除。 */
+/* 与拍照同一条取帧路径，只是不落盘，并且先缩到 QVGA 再编码（HTTP 预览用）。 */
+esp_err_t app_camera_preview_jpeg(uint8_t **out_jpg, size_t *out_len)
+{
+    if (out_jpg == NULL || out_len == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *out_jpg = NULL;
+    *out_len = 0;
+
+    if (!s_running) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_lock == NULL || xSemaphoreTake(s_lock, pdMS_TO_TICKS(2000)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    esp_err_t ret = ESP_FAIL;
+    camera_fb_t *fb = esp_camera_fb_get();
+    if (fb == NULL) {
+        ESP_LOGW(TAG, "http frame: no frame");
+        goto snap_done;
+    }
+
+    camera_fb_t small;
+    camera_fb_t *src = fb;
+    if (fb->width == PREVIEW_W * 2 && fb->height == PREVIEW_H * 2) {
+        if (s_http_buf == NULL) {
+            s_http_buf = heap_caps_malloc((size_t)PREVIEW_W * PREVIEW_H * 2,
+                                          MALLOC_CAP_SPIRAM);
+        }
+        if (s_http_buf != NULL) {
+            downscale_half((const uint16_t *)fb->buf, (int)fb->width,
+                           s_http_buf, PREVIEW_W, PREVIEW_H);
+            memset(&small, 0, sizeof(small));
+            small.buf = (uint8_t *)s_http_buf;
+            small.len = (size_t)PREVIEW_W * PREVIEW_H * 2;
+            small.width = PREVIEW_W;
+            small.height = PREVIEW_H;
+            small.format = PIXFORMAT_RGB565;
+            src = &small;
+        }
+    }
+
+    uint8_t *jpg = NULL;
+    size_t jpg_len = 0;
+    if (!frame2jpg(src, JPEG_QUALITY, &jpg, &jpg_len) || jpg == NULL) {
+        ESP_LOGW(TAG, "http frame: jpeg encode failed");
+        esp_camera_fb_return(fb);
+        goto snap_done;
+    }
+    esp_camera_fb_return(fb);
+
+    *out_jpg = jpg;
+    *out_len = jpg_len;
+    ret = ESP_OK;
+
+snap_done:
+    xSemaphoreGive(s_lock);
+    return ret;
+}

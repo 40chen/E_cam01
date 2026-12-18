@@ -60,6 +60,16 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
 # default codec (GBK here), and non-ASCII bytes make it fail to parse.
 CONFIG_LWIP_SNTP_MAX_SERVERS=3
 
+# ---- Audio capture for AVI sound track ----
+CONFIG_CODEC_ES7210_SUPPORT=y
+
+# ---- BLE fallback control (NimBLE, no image over BLE) ----
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
+CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=247
+
 # ---- Console ----
 # Keep the secondary USB-Serial-JTAG console off. U-disk mode is gone in lite,
 # but UART0 remains the only log/flash path through the CH334F hub anyway.
@@ -70,7 +80,10 @@ CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 CONFIG_CAMERA_DMA_BUFFER_SIZE_MAX=16384
 # CONFIG_CAMERA_PSRAM_DMA is not set
 
-# HTTP bridge removed in lite build; no httpd buffer tuning needed.
+# ---- HTTP bridge (lite: camera endpoints only) ----
+# WeChat mini-program headers routinely reach 700~1200 bytes; IDF's 512-byte
+# default makes httpd answer 431. Keep 2048 for the R_rcbot control channel.
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048
 
 # ---- mbedTLS: no hardware MPI, RSA runs in software ----
 # 2026-11-20: smtp.qq.com rotated its CA to "DigiCert Secure Site OV G5 TLS

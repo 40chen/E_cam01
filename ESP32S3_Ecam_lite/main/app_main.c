@@ -18,8 +18,10 @@
 #include "esp_log.h"
 #include "nvs_flash.h"
 
+#include "app_ble.h"
 #include "app_settings.h"
 #include "app_storage.h"
+#include "app_web.h"
 #include "app_wifi.h"
 #include "lckfb_bsp.h"
 #include "ui.h"
@@ -101,6 +103,16 @@ void app_main(void)
         ESP_LOGE(TAG, "wifi init failed: %s", esp_err_to_name(serr));
     } else if (app_settings_has_wifi()) {
         app_wifi_connect(app_settings_wifi_ssid(), app_settings_wifi_pass());
+    }
+
+    /* BLE 只作配网 / 无网兜底控制；连上 WiFi 后自动停广播 */
+    if (app_ble_start() != ESP_OK) {
+        ESP_LOGW(TAG, "BLE control unavailable (WiFi control still works)");
+    }
+
+    /* 精简 HTTP 桥：给 R_rcbot 上位机用，只开相机相关接口 */
+    if (app_web_start() != ESP_OK) {
+        ESP_LOGW(TAG, "HTTP bridge unavailable (screen functions unaffected)");
     }
 
     ESP_LOGI(TAG, "=== boot summary: nvs=%s  sd=%s  ui=ok  wifi=%s ===",
