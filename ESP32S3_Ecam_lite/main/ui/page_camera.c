@@ -1,15 +1,11 @@
 /*
- * page_camera.c — 运动相机风格取景页
+ * page_camera.c — 极小覆盖层取景页（DJI Nano 风格）
  *
- * UI 逻辑参照运动相机（DJI Action 一类）：
- *  - 开机直接进取景，不再先进九宫格菜单；
- *  - 顶部是状态栏：左侧菜单入口，中间模式/REC 时间码，右侧三个快捷入口
- *    （氛围灯 / 相册 / 设置）；
- *  - 底部是模式切换 + 大快门：PHOTO 模式白色快门拍照，VIDEO 模式红色快门
- *    开始/停止录制，滤镜缩成两侧小药丸；
- *  - 录制时模式切换隐藏，顶部走红点 + 时间码，快门变成停止键。
- *
- * 摄像头画面仍然铺满全屏，覆盖层本身完全透明，只在控件那一小块压深底。
+ * 目标是"画面优先"：启动页后直接取景，控件尽量缩到边缘，不挡中间画面。
+ *  - 顶部只留 24px 状态条：左侧 MENU、中间模式/REC 时间码、右侧三个快捷入口；
+ *  - PHOTO / VIDEO 切换竖排在右侧边缘，不再占底部整行；
+ *  - 底部只留 60px：一个快门 + 两侧极小的滤镜药丸；
+ *  - 录制时右侧模式切换置灰，顶部走红点 + 时间码，快门变成停止键。
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,15 +25,17 @@
 
 static const char *TAG = "page_camera";
 
-#define TOP_BAR_H       30
-#define BOTTOM_BAR_H    92
-#define SHUTTER_SIZE    56
-#define MODE_BTN_W      96
-#define MODE_BTN_H      28
-#define FILTER_BTN_W    52
-#define FILTER_BTN_H    24
-#define FILTER_BTN_OFS  112
-#define QBTN_W          28
+#define TOP_BAR_H       24
+#define BOTTOM_BAR_H    60
+#define SHUTTER_SIZE    46
+#define MODE_BTN_W      40
+#define MODE_BTN_H      30
+#define MODE_BTN_Y0     -42        /* 右侧竖排：PHOTO 相对垂直中心 */
+#define MODE_BTN_Y1     -8         /* 右侧竖排：VIDEO */
+#define FILTER_BTN_W    38
+#define FILTER_BTN_H    18
+#define FILTER_BTN_OFS  92
+#define QBTN_W          24
 
 typedef enum {
     CAPTURE_MODE_PHOTO = 0,
@@ -261,9 +259,9 @@ static void refresh_controls(void)
         }
         const bool selected = (i == (int)s_mode);
         lv_obj_set_style_bg_color(btn, selected ? UI_COLOR_ACCENT : UI_COLOR_OVERLAY, 0);
-        lv_obj_set_style_bg_opa(btn, selected ? LV_OPA_COVER : LV_OPA_70, 0);
+        lv_obj_set_style_bg_opa(btn, selected ? LV_OPA_COVER : LV_OPA_60, 0);
         lv_obj_set_style_border_color(btn, UI_COLOR_ACCENT, 0);
-        lv_obj_set_style_border_opa(btn, selected ? LV_OPA_COVER : LV_OPA_40, 0);
+        lv_obj_set_style_border_opa(btn, selected ? LV_OPA_COVER : LV_OPA_30, 0);
         lv_obj_t *lbl = lv_obj_get_child(btn, 0);
         if (lbl != NULL) {
             lv_obj_set_style_text_color(lbl,
@@ -362,9 +360,9 @@ static void refresh_filter_buttons(void)
         }
         const bool on = (cur == s_filter_effect[i]);
         lv_obj_set_style_bg_color(b, on ? UI_COLOR_ACCENT : UI_COLOR_OVERLAY, 0);
-        lv_obj_set_style_bg_opa(b, on ? LV_OPA_COVER : LV_OPA_70, 0);
+        lv_obj_set_style_bg_opa(b, on ? LV_OPA_COVER : LV_OPA_60, 0);
         lv_obj_set_style_border_color(b, UI_COLOR_ACCENT, 0);
-        lv_obj_set_style_border_opa(b, on ? LV_OPA_COVER : LV_OPA_40, 0);
+        lv_obj_set_style_border_opa(b, on ? LV_OPA_COVER : LV_OPA_30, 0);
         lv_obj_t *lbl = lv_obj_get_child(b, 0);
         if (lbl != NULL) {
             lv_obj_set_style_text_color(lbl, on ? UI_COLOR_ON_ACCENT : UI_COLOR_TEXT, 0);
@@ -412,17 +410,17 @@ static lv_obj_t *create_icon_button(lv_obj_t *parent, const char *icon,
     lv_obj_set_size(btn, QBTN_W, TOP_BAR_H - 4);
     lv_obj_align(btn, LV_ALIGN_RIGHT_MID, x, 0);
     lv_obj_set_style_bg_color(btn, UI_COLOR_OVERLAY, 0);
-    lv_obj_set_style_bg_opa(btn, LV_OPA_70, 0);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_60, 0);
     lv_obj_set_style_border_width(btn, 1, 0);
     lv_obj_set_style_border_color(btn, UI_COLOR_ACCENT, 0);
-    lv_obj_set_style_border_opa(btn, LV_OPA_40, 0);
+    lv_obj_set_style_border_opa(btn, LV_OPA_30, 0);
     lv_obj_set_style_radius(btn, UI_RADIUS_BTN, 0);
     lv_obj_set_style_shadow_width(btn, 0, 0);
     lv_obj_set_ext_click_area(btn, 6);
     lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *lbl = lv_label_create(btn);
     lv_label_set_text(lbl, icon);
-    lv_obj_set_style_text_font(lbl, UI_FONT_BODY, 0);
+    lv_obj_set_style_text_font(lbl, UI_FONT_SMALL, 0);
     lv_obj_set_style_text_color(lbl, UI_COLOR_ACCENT, 0);
     lv_obj_center(lbl);
     return btn;
@@ -488,18 +486,19 @@ lv_obj_t *page_camera_create(lv_obj_t *parent)
     lv_obj_clear_flag(top, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *menu = lv_btn_create(top);
-    lv_obj_set_size(menu, QBTN_W + 8, TOP_BAR_H - 4);
-    lv_obj_align(menu, LV_ALIGN_LEFT_MID, 4, 0);
+    lv_obj_set_size(menu, QBTN_W + 4, TOP_BAR_H - 4);
+    lv_obj_align(menu, LV_ALIGN_LEFT_MID, 3, 0);
     lv_obj_set_style_bg_color(menu, UI_COLOR_OVERLAY, 0);
-    lv_obj_set_style_bg_opa(menu, LV_OPA_70, 0);
+    lv_obj_set_style_bg_opa(menu, LV_OPA_60, 0);
     lv_obj_set_style_border_width(menu, 1, 0);
     lv_obj_set_style_border_color(menu, UI_COLOR_ACCENT, 0);
+    lv_obj_set_style_border_opa(menu, LV_OPA_30, 0);
     lv_obj_set_style_radius(menu, UI_RADIUS_BTN, 0);
     lv_obj_set_style_shadow_width(menu, 0, 0);
     lv_obj_add_event_cb(menu, menu_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *menu_icon = lv_label_create(menu);
     lv_label_set_text(menu_icon, LV_SYMBOL_LIST);
-    lv_obj_set_style_text_font(menu_icon, UI_FONT_BODY, 0);
+    lv_obj_set_style_text_font(menu_icon, UI_FONT_SMALL, 0);
     lv_obj_set_style_text_color(menu_icon, UI_COLOR_ACCENT, 0);
     lv_obj_center(menu_icon);
 
@@ -507,7 +506,7 @@ lv_obj_t *page_camera_create(lv_obj_t *parent)
     lv_label_set_text(s_status_label, "PHOTO  VGA");
     lv_obj_set_style_text_font(s_status_label, UI_FONT_SMALL, 0);
     lv_obj_set_style_text_color(s_status_label, UI_COLOR_TEXT, 0);
-    lv_obj_align(s_status_label, LV_ALIGN_TOP_MID, 0, 4);
+    lv_obj_align(s_status_label, LV_ALIGN_TOP_MID, 0, 2);
 
     create_icon_button(top, LV_SYMBOL_TINT, led_cb, -4);
     create_icon_button(top, LV_SYMBOL_DIRECTORY, photos_cb, -36);
@@ -523,7 +522,7 @@ lv_obj_t *page_camera_create(lv_obj_t *parent)
     lv_obj_set_style_border_color(s_toast, UI_COLOR_SEP, 0);
     lv_obj_set_style_radius(s_toast, 6, 0);
     lv_obj_set_style_pad_all(s_toast, 5, 0);
-    lv_obj_align(s_toast, LV_ALIGN_TOP_MID, 0, TOP_BAR_H + 6);
+    lv_obj_align(s_toast, LV_ALIGN_TOP_MID, 0, TOP_BAR_H + 4);
     lv_obj_add_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
 
     /* ---- 底部控制区 ---- */
@@ -535,13 +534,13 @@ lv_obj_t *page_camera_create(lv_obj_t *parent)
     lv_obj_set_style_pad_all(bottom, 0, 0);
     lv_obj_clear_flag(bottom, LV_OBJ_FLAG_SCROLLABLE);
 
-    /* 模式切换：PHOTO / VIDEO */
-    s_btn_mode[0] = create_small_button(bottom, "PHOTO", MODE_BTN_W, MODE_BTN_H,
+    /* 模式切换：贴右侧边缘竖排，不占底部画面 */
+    s_btn_mode[0] = create_small_button(root, "PHOTO", MODE_BTN_W, MODE_BTN_H,
                                         mode_cb, (void *)(intptr_t)CAPTURE_MODE_PHOTO);
-    lv_obj_align(s_btn_mode[0], LV_ALIGN_TOP_MID, -MODE_BTN_W / 2 - 4, 0);
-    s_btn_mode[1] = create_small_button(bottom, "VIDEO", MODE_BTN_W, MODE_BTN_H,
+    lv_obj_align(s_btn_mode[0], LV_ALIGN_RIGHT_MID, -4, MODE_BTN_Y0);
+    s_btn_mode[1] = create_small_button(root, "VIDEO", MODE_BTN_W, MODE_BTN_H,
                                         mode_cb, (void *)(intptr_t)CAPTURE_MODE_VIDEO);
-    lv_obj_align(s_btn_mode[1], LV_ALIGN_TOP_MID, MODE_BTN_W / 2 + 4, 0);
+    lv_obj_align(s_btn_mode[1], LV_ALIGN_RIGHT_MID, -4, MODE_BTN_Y1);
 
     /* 大快门 */
     s_shutter = ui_round_button_create(bottom, SHUTTER_SIZE, lv_color_white());
