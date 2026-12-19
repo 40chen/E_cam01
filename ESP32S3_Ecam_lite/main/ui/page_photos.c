@@ -20,11 +20,13 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_lvgl_port.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 #include "app_mail.h"
 #include "app_storage.h"
+#include "app_video_play.h"
 #include "lckfb_bsp.h"      /* 大图解码要用屏幕尺寸 BSP_LCD_H_RES/V_RES */
 #include "ui.h"
 #include "ui_theme.h"
@@ -56,10 +58,11 @@ static const char *TAG = "page_photos";
 typedef struct {
     char          name[64];
     lv_obj_t     *cell;         /* 网格里的格子（可点的那一层） */
-    lv_obj_t     *img;          /* 格子里的缩略图对象 */
+    lv_obj_t     *img;          /* 格子里的缩略图对象；录像为 NULL */
     lv_img_dsc_t  dsc;          /* 必须常驻：lv_img_set_src 保存的是这个指针 */
     uint8_t      *buf;          /* 解码出来的 RGB565（PSRAM） */
     bool          selected;     /* 批量选择模式下是否被选中 */
+    bool          is_video;     /* 来自 VIDEO 目录的 avi，不解码缩略图 */
 } photo_t;
 
 static lv_obj_t   *s_shell = NULL;
@@ -91,6 +94,14 @@ static int          s_viewer_idx = -1;      /* 正在看第几张，-1 = 没开 
 static lv_img_dsc_t s_viewer_dsc;
 static uint8_t     *s_viewer_buf = NULL;
 static char         s_viewer_path[96];
+
+/* 录像播放器覆盖层。和照片大图视图分开：录像要按帧换图、还要播放/暂停按钮 */
+static lv_obj_t    *s_vviewer = NULL;
+static lv_obj_t    *s_vimg = NULL;
+static lv_obj_t    *s_vname = NULL;
+static lv_obj_t    *s_vplay_btn = NULL;
+static lv_img_dsc_t s_vdsc[2];       /* 两块解码缓冲各挂一个常驻描述符 */
+static char         s_video_path[96];
 
 /*---------------------------------------------------------------------------
  * JPEG 解码
@@ -225,6 +236,11 @@ static void thumb_timer_cb(lv_timer_t *t)
     }
 
     int i = s_thumb_next++;
+    /* 录像不解码：AVI 不是 JPEG，jpeg_load() 必然失败，还白占 PSRAM。
+     * 格子在建网格时已经放了摄像机图标，这里跳过即可。 */
+    if (s_photos[i].is_video) {
+        return;
+    }
     char path[sizeof(s_viewer_path)];
     snprintf(path, sizeof(path), APP_PHOTO_DIR "/%s", s_photos[i].name);
 
@@ -642,6 +658,211 @@ static void viewer_open(int idx)
     viewer_show(idx);
 }
 
+/*---------------------------------------------------------------------------
+ * 录像回放
+ *
+ * 解码在 app_video_play 的任务里做；on_frame 在播放任务里同步回调，这里拿
+ * LVGL 锁把 RGB565 指针挂到 lv_img。不能用 lv_async_call：LVGL 8.3 的异步
+ * 队列就是定时器链表，从别的任务无锁修改会和 LVGL 任务撞车。
+ *-------------------------------------------------------------------------*/
+static void video_update_play_icon(bool playing)
+{
+    if (s_vplay_btn != NULL) {
+        lv_obj_t *lbl = lv_obj_get_child(s_vplay_btn, 0);
+        if (lbl != NULL) {
+            lv_label_set_text(lbl, playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+        }
+    }
+}
+
+static void video_on_frame(uint8_t *buf, uint16_t w, uint16_t h,
+                           int buf_index, void *user)
+{
+    (void)user;
+    /* 拿不到锁（LVGL 正忙或界面正在关闭）就跳过这一帧，不能卡住播放任务 */
+    if (!lvgl_port_lock(50)) {
+        app_video_play_frame_done();
+        return;
+    }
+    if (s_vimg != NULL) {
+        const int idx = buf_index & 1;
+        memset(&s_vdsc[idx], 0, sizeof(s_vdsc[idx]));
+        s_vdsc[idx].header.cf = LV_IMG_CF_TRUE_COLOR;
+        s_vdsc[idx].header.w = (lv_coord_t)w;
+        s_vdsc[idx].header.h = (lv_coord_t)h;
+        s_vdsc[idx].data_size = (uint32_t)w * h * 2;
+        s_vdsc[idx].data = buf;
+        lv_img_cache_invalidate_src(NULL);
+        lv_img_set_src(s_vimg, &s_vdsc[idx]);
+    }
+    lvgl_port_unlock();
+    app_video_play_frame_done();
+}
+
+static void video_on_state(bool playing, void *user)
+{
+    (void)user;
+    /* 自然播完时由播放任务调用；停止路径里 LVGL 锁被界面占着，超时就放弃 */
+    if (lvgl_port_lock(30)) {
+        video_update_play_icon(playing);
+        lvgl_port_unlock();
+    }
+}
+
+static void video_play_click_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_vplay_btn == NULL) {
+        return;
+    }
+    if (!app_video_play_is_active()) {
+        /* 播完后再点就是重播 */
+        if (s_video_path[0] == '\0') {
+            return;
+        }
+        app_video_play_cb_t cb = {
+            .on_frame = video_on_frame,
+            .on_state = video_on_state,
+            .user = NULL,
+        };
+        if (app_video_play_start(s_video_path, &cb) == ESP_OK) {
+            video_update_play_icon(true);
+        }
+        return;
+    }
+    const bool paused = !app_video_play_is_paused();
+    app_video_play_set_paused(paused);
+    video_update_play_icon(!paused);
+}
+
+static void video_close_viewer(void)
+{
+    if (s_vviewer == NULL) {
+        return;
+    }
+    /* 先断开图像引用再停播放任务 */
+    if (s_vimg != NULL) {
+        lv_img_set_src(s_vimg, NULL);
+    }
+    app_video_play_stop();
+    lv_obj_del_async(s_vviewer);
+    s_vviewer = NULL;
+    s_vimg = NULL;
+    s_vname = NULL;
+    s_vplay_btn = NULL;
+    s_video_path[0] = '\0';
+}
+
+static void video_back_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_vviewer == NULL) {
+        return;
+    }
+    video_close_viewer();
+    /* 回放期间停了缩略图解码，退出后从没解完的那张接着来 */
+    if (s_thumb_timer == NULL && s_grid != NULL && s_photos != NULL &&
+        s_thumb_next < s_count) {
+        s_thumb_timer = lv_timer_create(thumb_timer_cb, 60, NULL);
+    }
+}
+
+static void video_viewer_open(int idx)
+{
+    if (app_video_play_is_active() || s_vviewer != NULL ||
+        s_photos == NULL || idx < 0 || idx >= s_count || !s_photos[idx].is_video) {
+        return;
+    }
+
+    snprintf(s_video_path, sizeof(s_video_path), APP_VIDEO_DIR "/%s",
+             s_photos[idx].name);
+
+    s_vviewer = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(s_vviewer, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(s_vviewer, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_vviewer, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_vviewer, 0, 0);
+    lv_obj_set_style_radius(s_vviewer, 0, 0);
+    lv_obj_set_style_pad_all(s_vviewer, 0, 0);
+    lv_obj_clear_flag(s_vviewer, LV_OBJ_FLAG_SCROLLABLE);
+
+    memset(s_vdsc, 0, sizeof(s_vdsc));
+    s_vimg = lv_img_create(s_vviewer);
+    lv_obj_center(s_vimg);
+
+    lv_obj_t *bar = lv_obj_create(s_vviewer);
+    lv_obj_set_size(bar, LV_PCT(100), TOP_BAR_H);
+    lv_obj_align(bar, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_set_style_bg_color(bar, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_60, 0);
+    lv_obj_set_style_border_width(bar, 0, 0);
+    lv_obj_set_style_radius(bar, 0, 0);
+    lv_obj_set_style_pad_all(bar, 0, 0);
+    lv_obj_clear_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *back = lv_btn_create(bar);
+    lv_obj_set_size(back, 34, TOP_BAR_H - 4);
+    lv_obj_align(back, LV_ALIGN_LEFT_MID, 4, 0);
+    lv_obj_set_style_bg_opa(back, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_shadow_width(back, 0, 0);
+    lv_obj_set_ext_click_area(back, 12);
+    lv_obj_add_event_cb(back, video_back_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *arrow = lv_label_create(back);
+    lv_label_set_text(arrow, LV_SYMBOL_LEFT);
+    lv_obj_set_style_text_font(arrow, UI_FONT_TITLE, 0);
+    lv_obj_set_style_text_color(arrow, lv_color_white(), 0);
+    lv_obj_center(arrow);
+
+    s_vname = lv_label_create(bar);
+    lv_label_set_text(s_vname, s_photos[idx].name);
+    lv_obj_set_style_text_font(s_vname, UI_FONT_SMALL, 0);
+    lv_obj_set_style_text_color(s_vname, lv_color_white(), 0);
+    lv_obj_align(s_vname, LV_ALIGN_LEFT_MID, 42, 0);
+
+    s_vplay_btn = lv_btn_create(bar);
+    lv_obj_set_size(s_vplay_btn, 40, TOP_BAR_H - 6);
+    lv_obj_align(s_vplay_btn, LV_ALIGN_RIGHT_MID, -4, 0);
+    lv_obj_set_style_bg_color(s_vplay_btn, UI_COLOR_ACCENT, 0);
+    lv_obj_set_style_radius(s_vplay_btn, UI_RADIUS_BTN, 0);
+    lv_obj_set_style_shadow_width(s_vplay_btn, 0, 0);
+    lv_obj_set_ext_click_area(s_vplay_btn, 8);
+    lv_obj_add_event_cb(s_vplay_btn, video_play_click_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *plbl = lv_label_create(s_vplay_btn);
+    lv_label_set_text(plbl, LV_SYMBOL_PAUSE);
+    lv_obj_set_style_text_font(plbl, UI_FONT_BODY, 0);
+    lv_obj_set_style_text_color(plbl, UI_COLOR_ON_ACCENT, 0);
+    lv_obj_center(plbl);
+
+    /* 解码一帧约几十毫秒，和触摸采样抢同一条 LVGL 时间线，先停掉缩略图 */
+    if (s_thumb_timer != NULL) {
+        lv_timer_del(s_thumb_timer);
+        s_thumb_timer = NULL;
+    }
+
+    app_video_play_cb_t cb = {
+        .on_frame = video_on_frame,
+        .on_state = video_on_state,
+        .user = NULL,
+    };
+    esp_err_t err = app_video_play_start(s_video_path, &cb);
+    if (err != ESP_OK) {
+        ui_toast_show("Cannot play video", UI_COLOR_DANGER);
+        lv_obj_del_async(s_vviewer);
+        s_vviewer = NULL;
+        s_vimg = NULL;
+        s_vname = NULL;
+        s_vplay_btn = NULL;
+        s_video_path[0] = '\0';
+        if (s_thumb_timer == NULL && s_thumb_next < s_count) {
+            s_thumb_timer = lv_timer_create(thumb_timer_cb, 60, NULL);
+        }
+        return;
+    }
+    if (!app_video_play_has_audio()) {
+        ui_toast_show("No audio track in this video", lv_color_white());
+    }
+}
+
 static void tile_cb(lv_event_t *e)
 {
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
@@ -651,6 +872,12 @@ static void tile_cb(lv_event_t *e)
 
     if (s_select_mode) {
         set_selected(idx, !s_photos[idx].selected);
+        return;
+    }
+
+    /* 录像走独立的 AVI/MJPEG 播放器（带 PCM 音轨）；照片走原来的大图视图 */
+    if (s_photos[idx].is_video) {
+        video_viewer_open(idx);
         return;
     }
 
@@ -664,6 +891,7 @@ typedef struct {
     photo_t *arr;
     int      count;
     int      cap;
+    bool     is_video;          /* 本次扫描来自 VIDEO 目录 */
 } list_ctx_t;
 
 static bool list_cb(const char *name, void *user)
@@ -673,6 +901,7 @@ static bool list_cb(const char *name, void *user)
         return false;           /* 满了就停 */
     }
     strlcpy(ctx->arr[ctx->count].name, name, sizeof(ctx->arr[0].name));
+    ctx->arr[ctx->count].is_video = ctx->is_video;
     ctx->count++;
     return true;
 }
@@ -704,8 +933,15 @@ static void build_grid(void)
         ESP_LOGE(TAG, "no mem for photo list");
         return;
     }
-    list_ctx_t ctx = { .arr = s_photos, .count = 0, .cap = MAX_PHOTOS };
+    /* 照片和录像混排在同一个网格。文件名 IMG_/VID_ + 时间戳，
+     * 降序后录像（VID_ > IMG_）整体排在照片前面，各自内部仍是时间倒序。
+     * 两个目录共用一个 MAX_PHOTOS 上限，录像多了会挤掉最旧的照片。 */
+    list_ctx_t ctx = { .arr = s_photos, .count = 0, .cap = MAX_PHOTOS, .is_video = false };
     app_storage_list(APP_PHOTO_DIR, ".jpg", list_cb, &ctx);
+    const int photo_count = ctx.count;
+    ctx.is_video = true;
+    app_storage_list(APP_VIDEO_DIR, ".avi", list_cb, &ctx);
+    const int video_count = ctx.count - photo_count;
     s_count = ctx.count;
 
     if (s_count == 0) {
@@ -716,7 +952,7 @@ static void build_grid(void)
         return;
     }
     qsort(s_photos, s_count, sizeof(photo_t), name_cmp_desc);
-    ESP_LOGI(TAG, "%d photo(s)", s_count);
+    ESP_LOGI(TAG, "%d photo(s), %d video(s)", photo_count, video_count);
 
     /*
      * 直接把格子放进内容区，把内容区自己的 flex 流改成横向 wrap。
@@ -744,15 +980,26 @@ static void build_grid(void)
         lv_obj_add_event_cb(cell, tile_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         s_photos[i].cell = cell;
 
-        /* 缩略图：深色底，解码前就是一块占位黑 */
+        /* 缩略图：深色底，解码前就是一块占位黑。
+         * 录像是 AVI，jpeg_load() 解不了，直接放摄像机图标；img 置 NULL，
+         * thumb_timer_cb 与 viewer 都会据此跳过解码。 */
         lv_obj_t *img = lv_img_create(cell);
         lv_obj_set_size(img, THUMB_W, THUMB_H);
         lv_obj_center(img);
         lv_obj_set_style_bg_color(img, lv_color_black(), 0);
         lv_obj_set_style_bg_opa(img, LV_OPA_COVER, 0);
-        /* 不让它截走点击：父格子才是可点的那个 */
-        lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
-        s_photos[i].img = img;
+        if (s_photos[i].is_video) {
+            lv_obj_t *mark = lv_label_create(img);
+            lv_label_set_text(mark, LV_SYMBOL_VIDEO);
+            lv_obj_set_style_text_font(mark, UI_FONT_TITLE, 0);
+            lv_obj_set_style_text_color(mark, lv_color_white(), 0);
+            lv_obj_center(mark);
+            s_photos[i].img = NULL;
+        } else {
+            /* 不让它截走点击：父格子才是可点的那个 */
+            lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
+            s_photos[i].img = img;
+        }
     }
 
     /*
@@ -821,6 +1068,7 @@ static void reload_grid(void);
 typedef struct {
     char **paths;
     int    count;
+    bool   has_video;           /* 含录像时附件按通用二进制发，不标成 JPEG */
 } mail_job_t;
 
 static void mail_job_free(mail_job_t *job)
@@ -848,8 +1096,13 @@ static void batch_mail_done_async(void *arg)
 static void batch_mail_task(void *arg)
 {
     mail_job_t *job = (mail_job_t *)arg;
-    app_mail_result_t r = app_mail_send_photos((const char *const *)job->paths,
-                                               job->count);
+    /* 一封邮件只有一个 Content-Type：混了录像就按通用二进制发，
+     * 客户端会按后缀名识别 .avi，比全标成 image/jpeg 靠谱。
+     * 纯照片仍走原来的 image/jpeg。 */
+    app_mail_result_t r = job->has_video
+        ? app_mail_send_files((const char *const *)job->paths, job->count,
+                              "application/octet-stream", "media")
+        : app_mail_send_photos((const char *const *)job->paths, job->count);
     mail_job_free(job);
     lv_async_call(batch_mail_done_async, (void *)(intptr_t)r);
     vTaskDelete(NULL);
@@ -908,12 +1161,16 @@ static void batch_mail_cb(lv_event_t *e)
             continue;
         }
         char full[sizeof(s_viewer_path)];
-        snprintf(full, sizeof(full), APP_PHOTO_DIR "/%s", s_photos[i].name);
+        const char *dir = s_photos[i].is_video ? APP_VIDEO_DIR : APP_PHOTO_DIR;
+        snprintf(full, sizeof(full), "%s/%s", dir, s_photos[i].name);
         job->paths[job->count] = strdup(full);
         if (job->paths[job->count] == NULL) {
             break;
         }
         job->count++;
+        if (s_photos[i].is_video) {
+            job->has_video = true;
+        }
     }
     if (job->count == 0) {
         mail_job_free(job);
@@ -948,7 +1205,9 @@ static void delete_async(void *arg)
         }
         wanted++;
         char path[sizeof(s_viewer_path)];
-        snprintf(path, sizeof(path), APP_PHOTO_DIR "/%s", s_photos[i].name);
+        /* 录像在 VIDEO 目录，照片在 PHOTO 目录，删错地方会静默失败 */
+        const char *dir = s_photos[i].is_video ? APP_VIDEO_DIR : APP_PHOTO_DIR;
+        snprintf(path, sizeof(path), "%s/%s", dir, s_photos[i].name);
         if (remove(path) == 0) {
             removed++;
         } else {
@@ -1103,6 +1362,12 @@ void page_photos_destroy(void)
 {
     /* 大图层在 lv_layer_top() 上，不归页面外壳管，必须显式关掉 */
     viewer_close();
+    if (s_vviewer != NULL) {
+        video_close_viewer();
+    } else {
+        app_video_play_stop();
+        s_video_path[0] = '\0';
+    }
 
     if (s_thumb_timer != NULL) {
         lv_timer_del(s_thumb_timer);

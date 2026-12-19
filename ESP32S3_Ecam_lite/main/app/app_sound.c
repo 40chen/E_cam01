@@ -131,6 +131,134 @@ void app_sound_release_hw(void)
 }
 
 /*---------------------------------------------------------------------------
+ * 连续音频流：录像回放
+ *
+ * 快门声那条路径每次播放都 init/write/drain/deinit，用在 60ms 的音效上没问题，
+ * 用在连续 PCM 上会让 I2S 每隔几十毫秒重启一次，声音全是咔哒声。这里把
+ * init/deinit 提到 open/close，write 只做搬运。
+ *-------------------------------------------------------------------------*/
+#define SOUND_STREAM_CHUNK_BYTES  8192    /* 够放 2048 帧立体声 = 128ms @16k */
+
+static uint8_t *s_stream_buf = NULL;
+static bool     s_stream_open = false;
+static int      s_stream_channels = 2;
+
+esp_err_t app_sound_stream_open(uint32_t rate, uint32_t bits, int channels)
+{
+    if (rate == 0 || bits != 16 || (channels != 1 && channels != 2)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (app_mic_is_active()) {
+        return ESP_ERR_INVALID_STATE;   /* ES7210 正占着 I2S_NUM_1 */
+    }
+    if (!ensure_lock() || xSemaphoreTake(s_lock, pdMS_TO_TICKS(2000)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    if (s_stream_open) {
+        xSemaphoreGive(s_lock);
+        return ESP_OK;
+    }
+
+    esp_err_t err = bsp_audio_init();
+    if (err == ESP_OK) {
+        err = bsp_audio_set_fs(rate, 16, 2);   /* ES8311 固定按 2 槽跑 */
+    }
+    if (err == ESP_OK) {
+        bsp_audio_volume_set(s_volume);
+        s_stream_buf = heap_caps_malloc(SOUND_STREAM_CHUNK_BYTES, MALLOC_CAP_DMA);
+        if (s_stream_buf == NULL) {
+            err = ESP_ERR_NO_MEM;
+        }
+    }
+    if (err == ESP_OK) {
+        bsp_pa_en(1);
+        s_stream_channels = channels;
+        s_stream_open = true;
+        ESP_LOGI(TAG, "audio stream open: %u Hz %dch (I2S1 TX)",
+                 (unsigned)rate, channels);
+    } else {
+        ESP_LOGE(TAG, "audio stream open failed: %s", esp_err_to_name(err));
+        bsp_audio_deinit();
+    }
+    xSemaphoreGive(s_lock);
+    return err;
+}
+
+esp_err_t app_sound_stream_write(const uint8_t *pcm, uint32_t bytes)
+{
+    if (pcm == NULL || bytes == 0 || !s_stream_open) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!ensure_lock() || xSemaphoreTake(s_lock, pdMS_TO_TICKS(1000)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    uint32_t done = 0;
+    esp_err_t ret = ESP_OK;
+    while (done < bytes) {
+        size_t n = bytes - done;
+        size_t written = 0;
+        size_t out_bytes;
+
+        if (s_stream_channels == 1) {
+            /* AVI 里是 16bit mono；ES8311 要 16bit stereo，逐样本复制成左右 */
+            size_t frames = n / 2;
+            if (frames > SOUND_STREAM_CHUNK_BYTES / 4) {
+                frames = SOUND_STREAM_CHUNK_BYTES / 4;
+            }
+            const int16_t *src = (const int16_t *)(pcm + done);
+            int16_t *dst = (int16_t *)s_stream_buf;
+            for (size_t i = 0; i < frames; i++) {
+                dst[i * 2] = src[i];
+                dst[i * 2 + 1] = src[i];
+            }
+            out_bytes = frames * 4;
+        } else {
+            out_bytes = n;
+            if (out_bytes > SOUND_STREAM_CHUNK_BYTES) {
+                out_bytes = SOUND_STREAM_CHUNK_BYTES;
+            }
+            out_bytes &= ~(size_t)1;
+            memcpy(s_stream_buf, pcm + done, out_bytes);
+        }
+
+        esp_err_t err = bsp_audio_write(s_stream_buf, out_bytes, &written, 1000);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "audio stream write failed: %s", esp_err_to_name(err));
+            ret = err;
+            break;
+        }
+        done += (s_stream_channels == 1) ? (written / 2) : written;
+        if (written == 0) {
+            ret = ESP_FAIL;
+            break;
+        }
+    }
+    xSemaphoreGive(s_lock);
+    return ret;
+}
+
+void app_sound_stream_close(void)
+{
+    if (!ensure_lock() || xSemaphoreTake(s_lock, pdMS_TO_TICKS(2000)) != pdTRUE) {
+        return;
+    }
+    if (!s_stream_open) {
+        xSemaphoreGive(s_lock);
+        return;
+    }
+    /* 等 DMA 排空再关功放，否则尾部会被直接切掉 */
+    vTaskDelay(pdMS_TO_TICKS(SOUND_DRAIN_MS));
+    bsp_pa_en(0);
+    free(s_stream_buf);
+    s_stream_buf = NULL;
+    s_stream_open = false;
+    bsp_audio_deinit();
+    ESP_LOGI(TAG, "audio stream closed (I2S1 TX released)");
+    xSemaphoreGive(s_lock);
+}
+
+/*---------------------------------------------------------------------------
  * 快门声开关 / 音量
  *-------------------------------------------------------------------------*/
 void app_sound_set_shutter_enabled(bool on)

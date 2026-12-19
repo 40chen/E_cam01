@@ -10,20 +10,27 @@ CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 
-# ---- PSRAM: N16R8 is octal PSRAM, so OCT + 80MHz, flash in DIO ----
+# ---- PSRAM/flash: N16R8 = 16MB flash + 8MB octal PSRAM, both at 80MHz ----
+# 2026-12-18: PSRAM 40M -> 80M and flash DIO 40M -> QIO 80M. All buffers of the
+# software JPEG path (camera fb, preview, record buffer, SD writes) live in
+# PSRAM, so doubling its clock is the cheapest bandwidth win.
+# History: on 2026-09-25 the board crashed in esp_psram_init at 80M (PC in IROM,
+# EXCVADDR 0), and both clocks were lowered to 40M as a mitigation for a flash
+# that may be marginal. If boot fails or the board resets randomly, roll back
+# ALL THREE: CONFIG_SPIRAM_SPEED_40M=y, CONFIG_ESPTOOLPY_FLASHMODE_DIO=y,
+# CONFIG_ESPTOOLPY_FLASHFREQ_40M=y.
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
-CONFIG_SPIRAM_SPEED_40M=y
-CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=2048
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
-CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
-# 2026-09-25: 80M to 40M. The board started crashing in esp_psram_init at every
-# boot, cold start included. The faulting PC is in IROM (code fetched from flash)
-# and EXCVADDR is 0 -- a NULL dereference. If a flash read goes bad it comes back
-# as zeros, and dereferencing that is exactly NULL; the PSRAM is not even mapped
-# yet at that point. Lowering the clock is the cheapest mitigation for a marginal
-# flash. Once it is stable, try 80M again to find out which side is marginal.
-CONFIG_ESPTOOLPY_FLASHFREQ_40M=y
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+
+# 1000 Hz tick: at 100 Hz pdMS_TO_TICKS(1..9) rounds to 0 ticks, so LVGL's
+# 1 ms sleep became vTaskDelay(0) and the UI task could spin at priority 6,
+# starving the lower-priority preview task pinned to the same core.
+CONFIG_FREERTOS_HZ=1000
 
 # ---- CPU / cache ----
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
@@ -76,7 +83,8 @@ CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=247
 CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 # CONFIG_TINYUSB_MSC_ENABLED is not set
 
-# Keep camera DMA staging buffers small enough for the fragmented internal heap.
+# 16384 restored after NimBLE moved to PSRAM (internal heap ~60KB free);
+# 12288 worked but made the 3-line DMA half-buffer spam EV-EOF-OVF.
 CONFIG_CAMERA_DMA_BUFFER_SIZE_MAX=16384
 # CONFIG_CAMERA_PSRAM_DMA is not set
 
@@ -109,3 +117,9 @@ CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 # the "USB Display" mode (device as a PC monitor). That mode was removed on
 # 2026-09-26 because it needs a Windows IDD driver that would not start on the
 # target machines; see _removed/README.md. Left at 0 on purpose.
+
+# 2026-12-18: BLE GATT now actually registers, so NimBLE host allocates
+# internal DRAM and leaves too little for the camera DMA buffer. Move
+# NimBLE's heap allocations to PSRAM; the BLE controller keeps its DMA
+# buffers internal on its own.
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y

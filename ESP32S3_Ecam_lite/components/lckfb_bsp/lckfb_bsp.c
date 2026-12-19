@@ -14,6 +14,9 @@
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
 #include "driver/i2c.h"
 #include "driver/ledc.h"
 #include "driver/spi_master.h"
@@ -335,6 +338,21 @@ void *bsp_display_get_lvgl_disp(void)
     return s_lvgl_disp;
 }
 
+/*
+ * LVGL 8 的双缓冲局部刷新（draw_buf 两块且 < 整屏）在 draw_buf_flush() 里用
+ * `while(flushing)` 忙等上一块 SPI DMA 刷完，而 esp_lvgl_port 默认没设 wait_cb。
+ * LVGL 任务优先级 6 固定 core 0，忙等期间同核的 httpd(5)、cam_record、IDLE0
+ * 全部吃不到 CPU：实测 LVGL 占 core 0 约 70%、cam_task 20%，httpd 只剩几个
+ * 百分点——拍照编码被拉长到 4.8s、写卡 5–9s，HTTP 请求也要 1s 才响应，还会
+ * 触发 task_wdt(IDLE0)。wait_cb 每次让出 1 tick，等 SPI DMA 完成期间把 CPU
+ * 还给其它任务。
+ */
+static void lvgl_wait_cb(lv_disp_drv_t *drv)
+{
+    (void)drv;
+    vTaskDelay(1);
+}
+
 static esp_err_t touch_init(void)
 {
     esp_lcd_touch_config_t tp_cfg = {
@@ -428,13 +446,25 @@ esp_err_t bsp_lvgl_start(void)
      * vTaskDelay 让出 CPU，不会反过来把它们饿死（WiFi/lwIP 是 18~23，仍在上面）。
      */
     lvgl_cfg.task_priority = 6;
+    /*
+     * Pin LVGL to core 0. The preview and record tasks are pinned to core 1;
+     * when LVGL was unpinned it could land on core 1 at priority 6 and, with
+     * the 100 Hz tick making its 1 ms sleep round to 0 ticks, it would spin
+     * there and starve the lower-priority preview task completely - the
+     * on-device view simply froze. Core 0 also hosts the camera driver task
+     * (highest priority, mostly blocked on DMA), so LVGL still gets plenty
+     * of CPU there while core 1 stays free for camera preview/recording.
+     */
+    lvgl_cfg.task_affinity = 0;
     ESP_RETURN_ON_ERROR(lvgl_port_init(&lvgl_cfg), TAG, "lvgl port init failed");
 
     const lvgl_port_display_cfg_t disp_cfg = {
         .io_handle = s_io_handle,
         .panel_handle = s_panel_handle,
         .buffer_size = BSP_LCD_H_RES * BSP_LCD_DRAW_BUF_HEIGHT,
-        .double_buffer = true,
+        /* 单缓冲 40 行（6 条/整屏）。双缓冲 10 行的 24 条刷新把 LVGL 的
+         * 控件树重绘开销放大 24 倍，详见 BSP_LCD_DRAW_BUF_HEIGHT 注释。 */
+        .double_buffer = false,
         .hres = BSP_LCD_H_RES,
         .vres = BSP_LCD_V_RES,
         .monochrome = false,
@@ -446,12 +476,24 @@ esp_err_t bsp_lvgl_start(void)
             .mirror_y = false,
         },
         .flags = {
-            .buff_dma = true,      /* 注意：buff_dma 与 buff_spiram 不能同时为 true */
+            /*
+             * 2026-12-18: 试过把绘制缓冲挪到 PSRAM（buff_spiram=true），结果
+             * SPI LCD 驱动拒绝从 PSRAM 发送（spi_device_queue_trans 报错：
+             * "spi transmit (queue) color failed"），屏幕不刷新，LVGL 卡在
+             * flush 里把核心 0 拖到看门狗超时。SPI 面板的 DMA 缓冲必须放
+             * 内部 RAM，所以这里只能保持 buff_dma=true。
+             * 内部 RAM 的腾挪改到：缓冲高度 20→10（省一半，约 12.8KB）、
+             * NimBLE host 内存挪到 PSRAM、相机 DMA 缓冲上限降到 12288。
+             */
+            .buff_dma = true,
             .buff_spiram = false,
         },
     };
     s_lvgl_disp = lvgl_port_add_disp(&disp_cfg);
     ESP_RETURN_ON_FALSE(s_lvgl_disp != NULL, ESP_FAIL, TAG, "lvgl add disp failed");
+    if (s_lvgl_disp->driver != NULL && s_lvgl_disp->driver->wait_cb == NULL) {
+        s_lvgl_disp->driver->wait_cb = lvgl_wait_cb;
+    }
 
     if (touch_init() == ESP_OK) {
         const lvgl_port_touch_cfg_t touch_cfg = {
@@ -554,6 +596,13 @@ static void sdcard_config(sdmmc_host_t *host, sdmmc_slot_config_t *slot)
     const sdmmc_slot_config_t s = SDMMC_SLOT_CONFIG_DEFAULT();
     *host = h;
     *slot = s;
+
+    /*
+     * TF 卡时钟默认 20MHz，这里提到高速档 40MHz（1-bit 约 4MB/s）。
+     * 录像码率只有 ~200KB/s，瓶颈不在卡上；这一步主要加快照片落盘和
+     * 相册读卡。老卡若不支持 high-speed 会报读写错误，改回 SDMMC_FREQ_DEFAULT 即可。
+     */
+    host->max_freq_khz = SDMMC_FREQ_HIGHSPEED;
 
     /*
      * 必须显式指定引脚。ESP32-S3 的 SDMMC_SLOT_CONFIG_DEFAULT() 会填入

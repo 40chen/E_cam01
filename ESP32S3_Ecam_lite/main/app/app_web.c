@@ -471,9 +471,21 @@ esp_err_t app_web_start(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port = 80;
     cfg.stack_size = 6144;
-    cfg.task_priority = 5;
+    /* httpd 放 core 1、优先级 2：低于预览(3)/录像编码(4)/音频(5)，只用 core 1
+     * 的空闲时间（IDLE1 约 80%），既不再和 core 0 上的 LVGL(48%)+cam_task(20%)
+     * 抢 CPU（之前 /api/capture 编码 4.8s、写卡 5~9s 就是被饿出来的），也不会
+     * 抢占预览任务的取帧节拍。 */
+    cfg.task_priority = 2;
+    cfg.core_id = 1;
     /* IDF 5.1 的 httpd_config_t 没有 max_req_hdr_len 字段；
-     * 请求头上限由 CONFIG_HTTPD_MAX_REQ_HDR_LEN 在 sdkconfig 里配。 */
+     * 请求头上限由 CONFIG_HTTPD_MAX_REQ_HDR_LEN 在 sdkconfig 里配。
+     *
+     * 路由表有 11 条，而 HTTPD_DEFAULT_CONFIG() 的 max_uri_handlers 只有 8。
+     * 不放大就会在第 9 条起注册失败（ESP_ERR_HTTPD_HANDLERS_FULL），实测
+     * /api/video（GET/POST）和 /api/control 全被丢掉：上位机能看图传，
+     * 但点"关图传"发的 POST /api/control 返回 404，开关关不掉；录像也调不了。
+     * 留一点余量给以后加接口。 */
+    cfg.max_uri_handlers = 16;
 
     esp_err_t err = httpd_start(&s_server, &cfg);
     if (err != ESP_OK) {

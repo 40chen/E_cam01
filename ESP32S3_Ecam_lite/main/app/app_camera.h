@@ -57,9 +57,22 @@ bool app_camera_is_running(void);
  * 否则回调会操作已经被销毁的 LVGL 对象）。 */
 void app_camera_set_frame_cb(app_camera_frame_cb_t cb, void *user);
 
-/* 抓拍一帧 -> 软件 JPEG 编码 -> 写入 TF 卡。
- * out_path 非空时回填实际保存的完整路径。 */
+/* 抓拍一帧 -> 软件 JPEG 编码 -> 写入 TF 卡（同步，返回时文件已落盘）。
+ * out_path 非空时回填实际保存的完整路径。HTTP / BLE 控制走这条路。 */
 esp_err_t app_camera_capture(char *out_path, size_t path_len);
+
+/* 异步拍照完成回调。在后台保存任务里调用，path 只在回调期间有效
+ * （err != ESP_OK 时为 NULL），需要保留请自行拷贝。 */
+typedef void (*app_camera_capture_done_cb_t)(esp_err_t err, const char *path,
+                                             void *user);
+
+/*
+ * 异步拍照（界面快门用）：只做取帧 + 拷贝到 PSRAM 槽位就返回，JPEG 编码和
+ * 写卡交给后台常驻任务，快门可以立刻拍下一张。两个槽位，最多同时排两张。
+ * 返回错误：ESP_ERR_INVALID_STATE 相机未运行 / 无卡 / 槽位已满（稍等再拍），
+ *           ESP_ERR_NO_MEM 内存不足，ESP_FAIL 取帧失败。
+ */
+esp_err_t app_camera_capture_async(app_camera_capture_done_cb_t cb, void *user);
 
 /*
  * 抓一帧 -> 缩到 QVGA(320x240) -> 软件 JPEG 编码 -> 留在内存里，

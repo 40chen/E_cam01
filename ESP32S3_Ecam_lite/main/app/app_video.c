@@ -13,7 +13,7 @@
  *       '01wb' <pcm>  [pad]   × M
  *     'idx1' 索引（两流混排，收尾时写）
  *
- * 视频目标 QVGA 10fps，音频 16kHz/16bit/单声道。停止时按真实耗时回填
+ * 视频目标 QVGA 12fps，音频 16kHz/16bit/单声道。停止时按真实耗时回填
  * 视频帧率、帧数和两个流的长度，掉帧也不会让播放时长失真。
  */
 #include "app_video.h"
@@ -333,6 +333,12 @@ static void avi_finalize_locked(void)
     s_index = NULL;
     s_active = false;
     s_stop_req = false;
+    if (frames == 0 && s_audio_bytes == 0) {
+        /* 采集启动失败（例如麦克风打不开）时不要留一堆 0 帧的空 AVI 在卡里 */
+        remove(s_path);
+        ESP_LOGW(TAG, "empty video discarded: %s (%u ms)", s_path, (unsigned)elapsed_ms);
+        return;
+    }
     ESP_LOGI(TAG, "video saved: %s (%u frames, %u audio bytes, %u ms)",
              s_path, (unsigned)frames, (unsigned)s_audio_bytes, (unsigned)elapsed_ms);
 }
@@ -490,6 +496,11 @@ esp_err_t app_video_write_audio(const uint8_t *pcm, size_t pcm_len)
     return err;
 }
 
+bool app_video_stop_requested(void)
+{
+    return s_stop_req;
+}
+
 void app_video_request_stop(void)
 {
     s_stop_req = true;
@@ -500,13 +511,20 @@ void app_video_service(void)
     if (!s_stop_req || !s_active) {
         return;
     }
-    /* 先停音频任务，避免它拿着锁等 finalize */
-    app_mic_stop();
+    /* 先把 AVI 收尾：这一步决定用户按停止后多久能看到"Video saved"，
+     * 也决定文件什么时候可用。必须先做，不能排在音频拆卸后面——
+     * esp_codec_dev_delete / i2s disable 会阻塞，之前先停音频导致
+     * 文件收尾被拖住，表现就是"按了停止却停不下来"。
+     * 音频任务在 s_active 清零后写音轨会被 app_video_write_audio() 丢弃，
+     * 所以先关文件是安全的。 */
     if (s_lock == NULL || xSemaphoreTake(s_lock, pdMS_TO_TICKS(500)) != pdTRUE) {
-        return;
+        return;                 /* 拿不到锁就下轮再试，不阻塞取帧 */
     }
-    avi_finalize_locked();
+    avi_finalize_locked();      /* 内部置 s_active=false */
     xSemaphoreGive(s_lock);
+
+    /* 文件已落盘，音频拆卸即便慢也不再影响文件和界面反馈 */
+    app_mic_stop();
 }
 
 bool app_video_is_active(void)

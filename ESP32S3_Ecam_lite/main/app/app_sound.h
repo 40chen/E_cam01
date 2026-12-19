@@ -48,6 +48,17 @@ int  app_sound_get_volume(void);
  */
 void app_sound_release_hw(void);
 
+/*
+ * 连续音频流（录像回放用）。和一次性快门声不同，它一次初始化 I2S TX
+ * 后持续喂 PCM，暂停/退出时才关功放并释放硬件。
+ *  - rate: 采样率；bits 固定 16；channels 支持 1(mono)/2(stereo)
+ *  - write 是阻塞的：内部按 I2S DMA 速率排空，调用方应在自己的任务里用
+ *  - 正在录像（ES7210 RX 占用 I2S_NUM_1）时 open 会返回 INVALID_STATE
+ */
+esp_err_t app_sound_stream_open(uint32_t rate, uint32_t bits, int channels);
+esp_err_t app_sound_stream_write(const uint8_t *pcm, uint32_t bytes);
+void app_sound_stream_close(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -14,6 +14,7 @@
 #include "esp_log.h"
 #include "esp_lvgl_port.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 
 #include "app_camera.h"
@@ -26,17 +27,18 @@
 
 static const char *TAG = "page_camera";
 
-#define TOP_BAR_H       24
-#define BOTTOM_BAR_H    60
-#define SHUTTER_SIZE    46
-#define MODE_BTN_W      40
-#define MODE_BTN_H      30
-#define MODE_BTN_Y0     -42        /* 右侧竖排：PHOTO 相对垂直中心 */
-#define MODE_BTN_Y1     -8         /* 右侧竖排：VIDEO */
-#define FILTER_BTN_W    38
-#define FILTER_BTN_H    18
-#define FILTER_BTN_OFS  92
-#define QBTN_W          24
+#define TOP_BAR_H       34
+#define BOTTOM_BAR_H    62
+#define SHUTTER_SIZE    50
+#define MODE_BTN_W      50
+#define MODE_BTN_H      42
+#define MODE_BTN_Y0     -48        /* 右侧竖排：PHOTO 相对垂直中心 */
+#define MODE_BTN_Y1     4          /* 右侧竖排：VIDEO */
+#define FILTER_BTN_W    58
+#define FILTER_BTN_H    32
+#define FILTER_BTN_OFS  94
+#define QBTN_W          38
+#define QBTN_H          30
 
 typedef enum {
     CAPTURE_MODE_PHOTO = 0,
@@ -55,7 +57,8 @@ static lv_obj_t      *s_btn_mode[2] = { NULL, NULL };
 static lv_obj_t      *s_btn_filter[2] = { NULL, NULL };
 static lv_obj_t      *s_shutter_label = NULL;
 
-static bool           s_capturing = false;
+static volatile bool  s_capturing = false;
+static volatile bool  s_capture_done = false;   /* capture_task 完成置位，status timer 兜底复位 */
 static bool           s_rec_stopping = false;
 static TickType_t     s_rec_start_tick = 0;
 static lv_timer_t    *s_status_timer = NULL;
@@ -64,16 +67,28 @@ static lv_timer_t    *s_key_timer = NULL;
 static uint8_t        s_key_press_count = 0;
 static bool           s_key_armed = true;
 
-static bool           s_freeze = false;
-static lv_timer_t    *s_freeze_timer = NULL;
-
 /*---------------------------------------------------------------------------
  * 取帧回调（摄像头任务上下文）
  *-------------------------------------------------------------------------*/
+/* LVGL 8.3.11 的 lv_img 在 LV_EVENT_COVER_CHECK 里把事件参数（lv_cover_check_info_t*）
+ * 误当成 lv_area_t* 使用，导致不透明图片永远被报成 NOT_COVER：整屏刷新时 LVGL 不把
+ * 它当覆盖物，会绕过图片把父容器和所有兄弟控件都重绘一遍。预览图正好铺满整屏，
+ * 这里在类事件之后把结果改回 COVER（数据还没来时保持原判）。 */
+static void preview_cover_check_cb(lv_event_t *e)
+{
+    if (s_dsc.data == NULL) {
+        return;
+    }
+    lv_cover_check_info_t *info = lv_event_get_param(e);
+    if (info != NULL) {
+        info->res = LV_COVER_RES_COVER;
+    }
+}
+
 static void on_frame(const uint8_t *rgb565, uint32_t w, uint32_t h, void *user)
 {
     (void)user;
-    if (s_img == NULL || s_freeze) {
+    if (s_img == NULL) {
         return;
     }
     if (!lvgl_port_lock(50)) {
@@ -150,46 +165,54 @@ static void play_shutter_sound(void)
 
 /*---------------------------------------------------------------------------
  * 拍照
+ *
+ * 快门只等「取帧 + 拷进 PSRAM 槽位」（几十到一百多毫秒），VGA 软编码和
+ * 写卡交给 app_camera 的后台保存任务，所以按下快门后很快就能拍下一张；
+ * 存完由 capture_saved_cb 回来弹文件名提示。回调在后台任务上下文，必须
+ * 拿 LVGL 锁再碰控件（不要用 lv_async_call，它在非 LVGL 任务里不是线程
+ * 安全的）。
  *-------------------------------------------------------------------------*/
-static void capture_done_async(void *arg)
+static void capture_saved_cb(esp_err_t err, const char *path, void *user)
 {
-    char *path = (char *)arg;
-    if (path != NULL) {
+    (void)user;
+    if (!lvgl_port_lock(100)) {
+        return;                     /* LVGL 正忙：文件已保存，只是不弹提示 */
+    }
+    if (err == ESP_OK && path != NULL) {
         const char *name = strrchr(path, '/');
         show_toast(name ? name + 1 : path, lv_color_white());
-        free(path);
     } else {
         show_toast("Save failed", UI_COLOR_DANGER);
     }
-    s_capturing = false;
-    if (s_shutter != NULL) {
-        lv_obj_clear_state(s_shutter, LV_STATE_DISABLED);
-    }
+    lvgl_port_unlock();
 }
 
 static void capture_task(void *arg)
 {
-    char path[96] = { 0 };
-    esp_err_t err = app_camera_capture(path, sizeof(path));
-    lv_async_call(capture_done_async, err == ESP_OK ? strdup(path) : NULL);
-    vTaskDelete(NULL);
-}
-
-#define FREEZE_MS 1000
-
-static void freeze_timer_cb(lv_timer_t *t)
-{
-    (void)t;
-    s_freeze = false;
-    if (s_freeze_timer != NULL) {
-        lv_timer_del(s_freeze_timer);
-        s_freeze_timer = NULL;
+    (void)arg;
+    const esp_err_t err = app_camera_capture_async(capture_saved_cb, NULL);
+    if (err != ESP_OK) {
+        if (lvgl_port_lock(100)) {
+            show_toast(err == ESP_ERR_INVALID_STATE ? "Saving, please wait"
+                                                    : "Save failed",
+                       UI_COLOR_DANGER);
+            lvgl_port_unlock();
+        }
     }
+    /* 帧已经拿到（或失败），通知 status_timer_cb 尽快恢复快门，不等保存完成 */
+    s_capture_done = true;
+    vTaskDeleteWithCaps(NULL);
 }
 
 static void trigger_capture(void)
 {
-    if (s_capturing || app_video_is_active()) {
+    /* 忙的时候给一句提示再返回，别静默吞掉按键——真机上是"按了没反应" */
+    if (app_video_is_active()) {
+        show_toast("Stop recording first", UI_COLOR_DANGER);
+        return;
+    }
+    if (s_capturing) {
+        show_toast("Saving, please wait", UI_COLOR_DANGER);
         return;
     }
     if (!app_storage_ready()) {
@@ -206,15 +229,11 @@ static void trigger_capture(void)
         lv_obj_add_state(s_shutter, LV_STATE_DISABLED);
     }
 
-    /* 定格 1 秒：冻结的是预览最后一帧，不读卡、不解码，省 153KB PSRAM */
-    s_freeze = true;
-    if (s_freeze_timer != NULL) {
-        lv_timer_del(s_freeze_timer);
-    }
-    s_freeze_timer = lv_timer_create(freeze_timer_cb, FREEZE_MS, NULL);
-
     show_toast("Saving...", lv_color_white());
-    if (xTaskCreate(capture_task, "capture", 4096, NULL, 5, NULL) != pdPASS) {
+    /* core 1、优先级 2、栈放 PSRAM：只做取帧+拷贝，不挤 core 0（LVGL），也不抢
+     * 预览任务(3)，用一个空闲核心尽快把帧交给后台保存。 */
+    if (xTaskCreatePinnedToCoreWithCaps(capture_task, "capture", 4096, NULL, 2, NULL, 1,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         s_capturing = false;
         if (s_shutter != NULL) {
             lv_obj_clear_state(s_shutter, LV_STATE_DISABLED);
@@ -314,9 +333,12 @@ static void refresh_controls(void)
         }
     }
     if (s_shutter_label != NULL) {
+        /* 拍照：白圈不画图标；录像：红底摄像机；录制中：停止方块 */
         lv_label_set_text(s_shutter_label,
                           recording ? LV_SYMBOL_STOP :
-                          (s_mode == CAPTURE_MODE_VIDEO ? LV_SYMBOL_VIDEO : LV_SYMBOL_IMAGE));
+                          (s_mode == CAPTURE_MODE_VIDEO ? LV_SYMBOL_VIDEO : ""));
+        lv_obj_set_style_text_color(s_shutter_label,
+            (s_mode == CAPTURE_MODE_VIDEO || recording) ? lv_color_white() : lv_color_black(), 0);
     }
 }
 
@@ -364,6 +386,17 @@ static void status_timer_cb(lv_timer_t *t)
     }
 
     refresh_controls();
+
+    /* 快门状态兜底复位：capture_task 把帧交给异步保存流水线（或失败）后
+     * 立即置 s_capture_done，不再等 VGA 编码 + 写卡，这里把 s_capturing
+     * 清掉并恢复快门；保存完成的文件名提示由 capture_saved_cb 单独弹。 */
+    if (s_capture_done) {
+        s_capture_done = false;
+        s_capturing = false;
+        if (s_shutter != NULL) {
+            lv_obj_clear_state(s_shutter, LV_STATE_DISABLED);
+        }
+    }
 
     if (s_rec_stopping && !recording) {
         s_rec_stopping = false;
@@ -413,6 +446,7 @@ static void filter_cb(lv_event_t *e)
 }
 
 static lv_obj_t *create_small_button(lv_obj_t *parent, const char *text, int w, int h,
+                                     const lv_font_t *font,
                                      lv_event_cb_t cb, void *user)
 {
     lv_obj_t *btn = lv_btn_create(parent);
@@ -427,7 +461,7 @@ static lv_obj_t *create_small_button(lv_obj_t *parent, const char *text, int w, 
     }
     lv_obj_t *lbl = lv_label_create(btn);
     lv_label_set_text(lbl, text);
-    lv_obj_set_style_text_font(lbl, UI_FONT_SMALL, 0);
+    lv_obj_set_style_text_font(lbl, font, 0);
     lv_obj_center(lbl);
     return btn;
 }
@@ -436,7 +470,7 @@ static lv_obj_t *create_icon_button(lv_obj_t *parent, const char *icon,
                                     lv_event_cb_t cb, lv_coord_t x)
 {
     lv_obj_t *btn = lv_btn_create(parent);
-    lv_obj_set_size(btn, QBTN_W, TOP_BAR_H - 4);
+    lv_obj_set_size(btn, QBTN_W, QBTN_H);
     lv_obj_align(btn, LV_ALIGN_RIGHT_MID, x, 0);
     lv_obj_set_style_bg_color(btn, UI_COLOR_OVERLAY, 0);
     lv_obj_set_style_bg_opa(btn, LV_OPA_60, 0);
@@ -445,11 +479,11 @@ static lv_obj_t *create_icon_button(lv_obj_t *parent, const char *icon,
     lv_obj_set_style_border_opa(btn, LV_OPA_30, 0);
     lv_obj_set_style_radius(btn, UI_RADIUS_BTN, 0);
     lv_obj_set_style_shadow_width(btn, 0, 0);
-    lv_obj_set_ext_click_area(btn, 6);
+    lv_obj_set_ext_click_area(btn, 2);
     lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *lbl = lv_label_create(btn);
     lv_label_set_text(lbl, icon);
-    lv_obj_set_style_text_font(lbl, UI_FONT_SMALL, 0);
+    lv_obj_set_style_text_font(lbl, UI_FONT_TITLE, 0);
     lv_obj_set_style_text_color(lbl, UI_COLOR_ACCENT, 0);
     lv_obj_center(lbl);
     return btn;
@@ -504,6 +538,7 @@ lv_obj_t *page_camera_create(lv_obj_t *parent)
     lv_obj_align(s_img, LV_ALIGN_CENTER, 0, 0);
     lv_obj_set_style_bg_color(s_img, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(s_img, LV_OPA_COVER, 0);
+    lv_obj_add_event_cb(s_img, preview_cover_check_cb, LV_EVENT_COVER_CHECK, NULL);
 
     /* ---- 顶部状态栏 ---- */
     lv_obj_t *top = lv_obj_create(root);
@@ -515,8 +550,8 @@ lv_obj_t *page_camera_create(lv_obj_t *parent)
     lv_obj_clear_flag(top, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *menu = lv_btn_create(top);
-    lv_obj_set_size(menu, QBTN_W + 4, TOP_BAR_H - 4);
-    lv_obj_align(menu, LV_ALIGN_LEFT_MID, 3, 0);
+    lv_obj_set_size(menu, QBTN_W + 4, QBTN_H);
+    lv_obj_align(menu, LV_ALIGN_LEFT_MID, 4, 0);
     lv_obj_set_style_bg_color(menu, UI_COLOR_OVERLAY, 0);
     lv_obj_set_style_bg_opa(menu, LV_OPA_60, 0);
     lv_obj_set_style_border_width(menu, 1, 0);
@@ -527,7 +562,7 @@ lv_obj_t *page_camera_create(lv_obj_t *parent)
     lv_obj_add_event_cb(menu, menu_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *menu_icon = lv_label_create(menu);
     lv_label_set_text(menu_icon, LV_SYMBOL_LIST);
-    lv_obj_set_style_text_font(menu_icon, UI_FONT_SMALL, 0);
+    lv_obj_set_style_text_font(menu_icon, UI_FONT_TITLE, 0);
     lv_obj_set_style_text_color(menu_icon, UI_COLOR_ACCENT, 0);
     lv_obj_center(menu_icon);
 
@@ -535,11 +570,11 @@ lv_obj_t *page_camera_create(lv_obj_t *parent)
     lv_label_set_text(s_status_label, "PHOTO  VGA");
     lv_obj_set_style_text_font(s_status_label, UI_FONT_SMALL, 0);
     lv_obj_set_style_text_color(s_status_label, UI_COLOR_TEXT, 0);
-    lv_obj_align(s_status_label, LV_ALIGN_TOP_MID, 0, 2);
+    lv_obj_align(s_status_label, LV_ALIGN_LEFT_MID, QBTN_W + 16, 0);
 
     create_icon_button(top, LV_SYMBOL_TINT, led_cb, -4);
-    create_icon_button(top, LV_SYMBOL_DIRECTORY, photos_cb, -36);
-    create_icon_button(top, LV_SYMBOL_SETTINGS, settings_cb, -68);
+    create_icon_button(top, LV_SYMBOL_DIRECTORY, photos_cb, -46);
+    create_icon_button(top, LV_SYMBOL_SETTINGS, settings_cb, -88);
 
     /* 提示条 */
     s_toast = lv_label_create(root);
@@ -563,13 +598,15 @@ lv_obj_t *page_camera_create(lv_obj_t *parent)
     lv_obj_set_style_pad_all(bottom, 0, 0);
     lv_obj_clear_flag(bottom, LV_OBJ_FLAG_SCROLLABLE);
 
-    /* 模式切换：贴右侧边缘竖排，不占底部画面 */
-    s_btn_mode[0] = create_small_button(root, "PHOTO", MODE_BTN_W, MODE_BTN_H,
-                                        mode_cb, (void *)(intptr_t)CAPTURE_MODE_PHOTO);
-    lv_obj_align(s_btn_mode[0], LV_ALIGN_RIGHT_MID, -4, MODE_BTN_Y0);
-    s_btn_mode[1] = create_small_button(root, "VIDEO", MODE_BTN_W, MODE_BTN_H,
-                                        mode_cb, (void *)(intptr_t)CAPTURE_MODE_VIDEO);
-    lv_obj_align(s_btn_mode[1], LV_ALIGN_RIGHT_MID, -4, MODE_BTN_Y1);
+    /* 模式切换：贴右侧边缘竖排，用图标（照片 / 摄像机）代替文字 */
+    s_btn_mode[0] = create_small_button(root, LV_SYMBOL_IMAGE, MODE_BTN_W, MODE_BTN_H,
+                                        UI_FONT_ICON, mode_cb,
+                                        (void *)(intptr_t)CAPTURE_MODE_PHOTO);
+    lv_obj_align(s_btn_mode[0], LV_ALIGN_RIGHT_MID, -6, MODE_BTN_Y0);
+    s_btn_mode[1] = create_small_button(root, LV_SYMBOL_VIDEO, MODE_BTN_W, MODE_BTN_H,
+                                        UI_FONT_ICON, mode_cb,
+                                        (void *)(intptr_t)CAPTURE_MODE_VIDEO);
+    lv_obj_align(s_btn_mode[1], LV_ALIGN_RIGHT_MID, -6, MODE_BTN_Y1);
 
     /* 大快门 */
     s_shutter = ui_round_button_create(bottom, SHUTTER_SIZE, lv_color_white());
@@ -577,10 +614,11 @@ lv_obj_t *page_camera_create(lv_obj_t *parent)
     lv_obj_set_style_outline_width(s_shutter, 3, 0);
     lv_obj_set_style_outline_opa(s_shutter, LV_OPA_80, 0);
     lv_obj_set_style_outline_pad(s_shutter, 3, 0);
+    lv_obj_set_ext_click_area(s_shutter, 6);
     lv_obj_add_event_cb(s_shutter, shutter_cb, LV_EVENT_CLICKED, NULL);
     s_shutter_label = lv_label_create(s_shutter);
     lv_label_set_text(s_shutter_label, LV_SYMBOL_IMAGE);
-    lv_obj_set_style_text_font(s_shutter_label, UI_FONT_BODY, 0);
+    lv_obj_set_style_text_font(s_shutter_label, UI_FONT_TITLE, 0);
     lv_obj_set_style_text_color(s_shutter_label, lv_color_black(), 0);
     lv_obj_center(s_shutter_label);
 
@@ -588,14 +626,15 @@ lv_obj_t *page_camera_create(lv_obj_t *parent)
     for (int i = 0; i < 2; i++) {
         s_btn_filter[i] = create_small_button(bottom, s_filter_text[i],
                                               FILTER_BTN_W, FILTER_BTN_H,
-                                              filter_cb, (void *)(intptr_t)i);
+                                              UI_FONT_SMALL, filter_cb, (void *)(intptr_t)i);
         lv_obj_align(s_btn_filter[i], LV_ALIGN_BOTTOM_MID,
-                     i == 0 ? -FILTER_BTN_OFS : FILTER_BTN_OFS, -10);
+                     i == 0 ? -FILTER_BTN_OFS : FILTER_BTN_OFS, -14);
     }
     refresh_filter_buttons();
 
     /* Boot 键 */
     s_capturing = false;
+    s_capture_done = false;
     if (bsp_boot_button_init() == ESP_OK) {
         s_key_press_count = 0;
         s_key_armed = true;
@@ -631,16 +670,12 @@ void page_camera_destroy(void)
         lv_timer_del(s_key_timer);
         s_key_timer = NULL;
     }
-    if (s_freeze_timer != NULL) {
-        lv_timer_del(s_freeze_timer);
-        s_freeze_timer = NULL;
-    }
     if (s_toast_timer != NULL) {
         lv_timer_del(s_toast_timer);
         s_toast_timer = NULL;
     }
-    s_freeze = false;
     s_capturing = false;
+    s_capture_done = false;
     s_rec_stopping = false;
 
     s_img = NULL;

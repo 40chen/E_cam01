@@ -98,6 +98,19 @@ static int gatt_rx_access(uint16_t conn_handle, uint16_t attr_handle,
     return 0;
 }
 
+/* TX 只做 notify，但 NimBLE 的 ble_gatts_count_cfg 要求每个特征都有非空
+ * access_cb，否则直接返回 BLE_HS_EINVAL(3)——之前 GATT 注册失败就是这里
+ * 传了 NULL。给一个空回调占位即可。 */
+static int gatt_tx_access(uint16_t conn_handle, uint16_t attr_handle,
+                          struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn_handle;
+    (void)attr_handle;
+    (void)ctxt;
+    (void)arg;
+    return 0;
+}
+
 static const struct ble_gatt_svc_def s_gatt_svcs[] = {
     {
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
@@ -110,7 +123,7 @@ static const struct ble_gatt_svc_def s_gatt_svcs[] = {
             },
             {
                 .uuid = &s_nus_tx_uuid.u,
-                .access_cb = NULL,
+                .access_cb = gatt_tx_access,
                 .flags = BLE_GATT_CHR_F_NOTIFY,
                 .val_handle = &s_tx_handle,
             },
@@ -266,7 +279,9 @@ esp_err_t app_ble_start(void)
     }
 
     nimble_port_freertos_init(ble_host_task);
-    xTaskCreate(ble_wifi_watch_task, "ble_wifi", 2048, NULL, 3, NULL);
+    /* 4096：2048 实测在 WiFi 连上、调用 ble_gap_adv_stop() 时栈溢出
+     * （NimBLE GAP/HCI 调用链较深）。内部 RAM 现在有 40KB+ 余量。 */
+    xTaskCreatePinnedToCore(ble_wifi_watch_task, "ble_wifi", 4096, NULL, 3, NULL, 0);
     ESP_LOGI(TAG, "BLE control started (fallback only; no image over BLE)");
     return ESP_OK;
 }

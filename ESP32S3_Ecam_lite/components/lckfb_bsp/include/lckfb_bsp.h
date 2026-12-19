@@ -114,7 +114,12 @@ esp_err_t bsp_dvp_pwdn(uint8_t level);
 #define BSP_LCD_LEDC_RES        (LEDC_TIMER_10_BIT)
 #define BSP_LCD_LEDC_FREQ_HZ    (5000)
 
-/* LVGL 绘制缓冲区高度（320*20*2 = 12.8KB，双缓冲） */
+/* LVGL 绘制缓冲区高度（320*20*2 = 12.8KB，单缓冲）
+ * 2026-12-18: 20→10（双缓冲）。但 10 行缓冲让 LVGL 把整屏拆成 24 条刷新，
+ * 每条都要重走一遍控件树 DRAW 事件（样式查找 + 小控件重绘），实测整屏刷新
+ * 65ms、LVGL 占 core 0 60–70%，httpd/拍照只剩几个百分点 CPU。改成单缓冲
+ * 20 行（12 条）不增加内部 RAM 占用（仍是 12.8KB）：40 行单缓冲虽然更快，
+ * 但 25.6KB 会把内部 DMA 池吃光，SD 卡读写 alloc 512B 落盘缓冲会 NO_MEM。 */
 #define BSP_LCD_DRAW_BUF_HEIGHT (20)
 
 /*

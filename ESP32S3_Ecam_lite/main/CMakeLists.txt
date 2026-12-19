@@ -13,6 +13,7 @@ idf_component_register(
         "app/app_ble.c"
         "app/app_mic.c"
         "app/app_sound.c"
+        "app/app_video_play.c"
         "app/shutter_sound.c"
         "ui/ui.c"
         "ui/splash_logo.c"
