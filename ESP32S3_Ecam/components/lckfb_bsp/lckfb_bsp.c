@@ -426,6 +426,14 @@ esp_err_t bsp_lvgl_start(void)
      * vTaskDelay 让出 CPU，不会反过来把它们饿死（WiFi/lwIP 是 18~23，仍在上面）。
      */
     lvgl_cfg.task_priority = 6;
+    /*
+     * Pin LVGL to core 0. Preview (core 1, priority 3) would otherwise be
+     * starved whenever LVGL lands on core 1: at 100 Hz tick its 1 ms sleep
+     * rounds to 0 ticks, so it spins at priority 6 without yielding and the
+     * viewfinder freezes completely. Core 0 also hosts WiFi/camera driver;
+     * core 1 stays free for preview. (Ported from lite, 2026-12-18.)
+     */
+    lvgl_cfg.task_affinity = 0;
     ESP_RETURN_ON_ERROR(lvgl_port_init(&lvgl_cfg), TAG, "lvgl port init failed");
 
     const lvgl_port_display_cfg_t disp_cfg = {

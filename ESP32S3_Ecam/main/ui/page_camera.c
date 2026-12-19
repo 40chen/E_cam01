@@ -49,10 +49,6 @@ static lv_timer_t    *s_key_timer = NULL;
 static uint8_t        s_key_press_count = 0;
 static bool           s_key_armed = true;   /* false = 本轮已拍过，等松开 */
 
-/* 拍完定格 */
-static bool           s_freeze = false;
-static lv_timer_t    *s_freeze_timer = NULL;
-
 /*---------------------------------------------------------------------------
  * 取帧回调（在摄像头任务上下文里执行）
  *-------------------------------------------------------------------------*/
@@ -60,10 +56,6 @@ static void on_frame(const uint8_t *rgb565, uint32_t w, uint32_t h, void *user)
 {
     (void)user;
     if (s_img == NULL) {
-        return;
-    }
-    /* 定格期间把取帧丢掉，屏幕自然就停在刚才那一帧 */
-    if (s_freeze) {
         return;
     }
     if (!lvgl_port_lock(50)) {
@@ -182,21 +174,6 @@ static void play_shutter_sound(void)
     }
 }
 
-/*---------------------------------------------------------------------------
- * 拍完定格
- *-------------------------------------------------------------------------*/
-#define FREEZE_MS 1000
-
-static void freeze_timer_cb(lv_timer_t *t)
-{
-    (void)t;
-    s_freeze = false;
-    if (s_freeze_timer != NULL) {
-        lv_timer_del(s_freeze_timer);
-        s_freeze_timer = NULL;
-    }
-}
-
 /* 触摸快门和 Boot 键共用这一段，避免两份拍照逻辑各自演进 */
 static void trigger_capture(void)
 {
@@ -220,22 +197,9 @@ static void trigger_capture(void)
 
     play_shutter_sound();
 
-    /*
-     * 定格 1 秒，让用户看清拍到的画面。
-     *
-     * 这里冻结的是预览的最后一帧，而不是去读刚存下来的那个 JPEG 文件：
-     * 预览本来就是同一颗摄像头、同一分辨率，肉眼分不出差别，却省掉了
-     * 读卡 + JPEG 解码 + 153KB PSRAM。画面"停住"的效果是一样的。
-     */
-    s_freeze = true;
-    if (s_freeze_timer != NULL) {
-        lv_timer_del(s_freeze_timer);
-    }
-    s_freeze_timer = lv_timer_create(freeze_timer_cb, FREEZE_MS, NULL);
-
     show_toast("Saving...", lv_color_white());
 
-    if (xTaskCreate(capture_task, "capture", 4096, NULL, 5, NULL) != pdPASS) {
+    if (xTaskCreatePinnedToCore(capture_task, "capture", 4096, NULL, 5, NULL, 0) != pdPASS) {
         s_capturing = false;
         if (s_shutter != NULL) {
             lv_obj_clear_state(s_shutter, LV_STATE_DISABLED);
@@ -510,11 +474,6 @@ void page_camera_destroy(void)
         lv_timer_del(s_key_timer);
         s_key_timer = NULL;
     }
-    if (s_freeze_timer != NULL) {
-        lv_timer_del(s_freeze_timer);
-        s_freeze_timer = NULL;
-    }
-    s_freeze = false;           /* 下次进取景页从活动画面开始 */
     if (s_toast_timer != NULL) {
         lv_timer_del(s_toast_timer);
         s_toast_timer = NULL;

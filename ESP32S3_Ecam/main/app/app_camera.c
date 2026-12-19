@@ -39,7 +39,12 @@ static const char *TAG = "camera";
 #define PREVIEW_W             BSP_LCD_H_RES
 #define PREVIEW_H             BSP_LCD_V_RES
 
-static SemaphoreHandle_t s_lock = NULL;      /* 串行化取帧与抓拍 */
+/* 编码器锁：只保护 frame2jpg 本身，拍照和 HTTP 预览共用。
+ * 取帧走 esp_camera_fb_get()（内部自带队列），归还走 esp_camera_fb_return()，
+ * 不需要再包一层互斥。旧的取帧锁把取帧和编码绑在一起，拍照/HTTP 编码期间
+ * 预览任务被整段挡在外面，画面就定住了——这是取景页卡住的原因之一。
+ * (2026-12-18 从 lite 分支回移) */
+static SemaphoreHandle_t s_enc_lock = NULL;
 static TaskHandle_t      s_task = NULL;
 static volatile bool     s_running = false;
 
@@ -156,6 +161,8 @@ static void preview_task(void *arg)
     /* 这里可以立刻归还摄像头缓冲：缩完就不再需要原始帧了，交给界面的
      * 是 s_preview_buf 里的一份拷贝，与摄像头缓冲无关。
      * （以前是零拷贝直接把摄像头缓冲交出去，欠一帧才能归还——现在不用了） */
+    TickType_t next = xTaskGetTickCount();
+
     while (s_running) {
         /*
          * 回调**必须读到局部变量再用**。
@@ -172,12 +179,10 @@ static void preview_task(void *arg)
         void *user = s_frame_user;
         if (cb == NULL) {
             vTaskDelay(pdMS_TO_TICKS(50));
+            next = xTaskGetTickCount();
             continue;
         }
 
-        if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(1000)) != pdTRUE) {
-            continue;
-        }
         camera_fb_t *fb = esp_camera_fb_get();
         if (fb != NULL) {
             /*
@@ -195,16 +200,21 @@ static void preview_task(void *arg)
                 uint16_t *back = s_preview_buf[s_preview_idx ^ 1];
                 downscale_half((const uint16_t *)fb->buf, fb->width,
                                back, PREVIEW_W, PREVIEW_H);
-                cb((const uint8_t *)back, PREVIEW_W, PREVIEW_H, user);
                 s_preview_idx ^= 1;
+                cb((const uint8_t *)back, PREVIEW_W, PREVIEW_H, user);
             }
-        }
-        if (fb != NULL) {
             esp_camera_fb_return(fb);
         }
-        xSemaphoreGive(s_lock);
 
-        vTaskDelay(pdMS_TO_TICKS(PREVIEW_INTERVAL_MS));
+        /* 按固定节拍排下一帧：以本轮开始时间 + 间隔为准，不把处理耗时
+         * 再加到间隔上（以前是 work + delay，实际帧率被拖低）。 */
+        next += pdMS_TO_TICKS(PREVIEW_INTERVAL_MS);
+        const TickType_t now = xTaskGetTickCount();
+        if ((int32_t)(next - now) > 0) {
+            vTaskDelay(next - now);
+        } else {
+            next = now;
+        }
     }
 
     /*
@@ -276,9 +286,9 @@ esp_err_t app_camera_start(void)
         ESP_LOGE(TAG, "previous preview task still running, refusing to start");
         return ESP_ERR_INVALID_STATE;
     }
-    if (s_lock == NULL) {
-        s_lock = xSemaphoreCreateMutex();
-        if (s_lock == NULL) {
+    if (s_enc_lock == NULL) {
+        s_enc_lock = xSemaphoreCreateMutex();
+        if (s_enc_lock == NULL) {
             return ESP_ERR_NO_MEM;
         }
     }
@@ -394,8 +404,8 @@ esp_err_t app_camera_capture(char *out_path, size_t path_len)
         ESP_LOGW(TAG, "capture refused: no storage");
         return ESP_ERR_INVALID_STATE;
     }
-    if (s_lock == NULL || xSemaphoreTake(s_lock, pdMS_TO_TICKS(2000)) != pdTRUE) {
-        return ESP_ERR_TIMEOUT;
+    if (s_enc_lock == NULL) {
+        return ESP_ERR_INVALID_STATE;
     }
 
     esp_err_t ret = ESP_FAIL;
@@ -404,19 +414,25 @@ esp_err_t app_camera_capture(char *out_path, size_t path_len)
     camera_fb_t *fb = esp_camera_fb_get();
     if (fb == NULL) {
         ESP_LOGE(TAG, "capture: no frame");
-        goto done;
+        return ret;
     }
 
     uint8_t *jpg = NULL;
     size_t jpg_len = 0;
     /* GC0308 不输出 JPEG，这里用 esp32-camera 内置的软件编码器
-     * （frame2jpg -> esp_jpeg），把 RGB565 帧转成 JPEG。 */
-    if (!frame2jpg(fb, JPEG_QUALITY, &jpg, &jpg_len) || jpg == NULL) {
-        ESP_LOGE(TAG, "capture: jpeg encode failed");
-        esp_camera_fb_return(fb);
-        goto done;
+     * （frame2jpg -> esp_jpeg），把 RGB565 帧转成 JPEG。
+     * 只锁编码这一段，锁完立即归还帧缓冲，预览任务不再被整段挡住。 */
+    if (xSemaphoreTake(s_enc_lock, pdMS_TO_TICKS(3000)) == pdTRUE) {
+        if (!frame2jpg(fb, JPEG_QUALITY, &jpg, &jpg_len) || jpg == NULL) {
+            ESP_LOGE(TAG, "capture: jpeg encode failed");
+            jpg = NULL;
+        }
+        xSemaphoreGive(s_enc_lock);
     }
     esp_camera_fb_return(fb);
+    if (jpg == NULL) {
+        return ret;
+    }
 
     char path[96];
     build_photo_path(path, sizeof(path));
@@ -425,7 +441,7 @@ esp_err_t app_camera_capture(char *out_path, size_t path_len)
     if (f == NULL) {
         ESP_LOGE(TAG, "capture: cannot open %s", path);
         free(jpg);
-        goto done;
+        return ret;
     }
     size_t written = fwrite(jpg, 1, jpg_len, f);
     fclose(f);
@@ -434,18 +450,14 @@ esp_err_t app_camera_capture(char *out_path, size_t path_len)
     if (written != jpg_len) {
         ESP_LOGE(TAG, "capture: short write %u/%u", (unsigned)written, (unsigned)jpg_len);
         remove(path);
-        goto done;
+        return ret;
     }
 
     ESP_LOGI(TAG, "saved %s (%u bytes)", path, (unsigned)jpg_len);
     if (out_path != NULL) {
         strlcpy(out_path, path, path_len);
     }
-    ret = ESP_OK;
-
-done:
-    xSemaphoreGive(s_lock);
-    return ret;
+    return ESP_OK;
 }
 
 /* 与上面同一条取帧路径，只是不落盘，并且先缩到 QVGA 再编码（HTTP 预览用，
@@ -461,15 +473,15 @@ esp_err_t app_camera_preview_jpeg(uint8_t **out_jpg, size_t *out_len)
     if (!s_running) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (s_lock == NULL || xSemaphoreTake(s_lock, pdMS_TO_TICKS(2000)) != pdTRUE) {
-        return ESP_ERR_TIMEOUT;
+    if (s_enc_lock == NULL) {
+        return ESP_ERR_INVALID_STATE;
     }
 
     esp_err_t ret = ESP_FAIL;
     camera_fb_t *fb = esp_camera_fb_get();
     if (fb == NULL) {
         ESP_LOGW(TAG, "http frame: no frame");
-        goto snap_done;
+        return ret;
     }
 
     /*
@@ -499,18 +511,16 @@ esp_err_t app_camera_preview_jpeg(uint8_t **out_jpg, size_t *out_len)
 
     uint8_t *jpg = NULL;
     size_t jpg_len = 0;
-    if (!frame2jpg(src, JPEG_QUALITY, &jpg, &jpg_len) || jpg == NULL) {
-        ESP_LOGW(TAG, "http frame: jpeg encode failed");
-        esp_camera_fb_return(fb);
-        goto snap_done;
+    if (xSemaphoreTake(s_enc_lock, pdMS_TO_TICKS(1000)) == pdTRUE) {
+        if (frame2jpg(src, JPEG_QUALITY, &jpg, &jpg_len) && jpg != NULL) {
+            *out_jpg = jpg;
+            *out_len = jpg_len;
+            ret = ESP_OK;
+        } else {
+            ESP_LOGW(TAG, "http frame: jpeg encode failed");
+        }
+        xSemaphoreGive(s_enc_lock);
     }
     esp_camera_fb_return(fb);
-
-    *out_jpg = jpg;
-    *out_len = jpg_len;
-    ret = ESP_OK;
-
-snap_done:
-    xSemaphoreGive(s_lock);
     return ret;
 }
