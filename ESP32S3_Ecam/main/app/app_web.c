@@ -900,6 +900,10 @@ esp_err_t app_web_start(void)
     cfg.stack_size = 8192;      /* cJSON 构 200 条照片名录要深一点的栈 */
     cfg.recv_wait_timeout = 8;
     cfg.send_wait_timeout = 8;
+    /* Pin httpd (prio 5) to core 0: frame.jpg encoding runs here, and on
+     * core 1 it would preempt the priority-3 preview task and freeze the
+     * viewfinder for the whole encode. On core 0 LVGL (prio 6) still wins. */
+    cfg.core_id = 0;
 
     esp_err_t err = httpd_start(&s_server, &cfg);
     if (err != ESP_OK) {

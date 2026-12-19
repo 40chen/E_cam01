@@ -112,3 +112,6 @@ CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 # the "USB Display" mode (device as a PC monitor). That mode was removed on
 # 2026-09-26 because it needs a Windows IDD driver that would not start on the
 # target machines; see _removed/README.md. Left at 0 on purpose.
+
+# 2026-12-18: 100 Hz made LVGL's 1 ms delay round to 0 ticks and starve preview.
+CONFIG_FREERTOS_HZ=1000
